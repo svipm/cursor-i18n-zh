@@ -36,6 +36,11 @@ const REACT_PLAN_USAGE_ANCHORS = [
 const REACT_PLAN_USAGE_TITLE = 'title:"Plan & Usage"';
 // 账号条目用的元素工厂与命名空间 (随压缩产物变化, 因此从产物里推导).
 const REACT_ACCOUNT_ENTRY_RE = /([A-Za-z_$][\w$]*)\(([A-Za-z_$][\w$]*)\.Entry,\{description:"Manage your account and billing"/;
+const DIAGNOSTIC_STRINGS = new Map([
+  ['Manage your account and billing', 'account-description'],
+  ['Plan & Usage', 'plan-usage-title'],
+  ['[PlanUsageConfig] Failed to fetch hard limit', 'plan-usage-log'],
+]);
 
 // 旧结构使用的严格匹配: 要求参数列表后紧跟函数体, 保持既有行为不变.
 function legacyFunctionBefore(text, index) {
@@ -239,4 +244,64 @@ function embedAccountUsage(text) {
   return embedReactAccountUsage(text);
 }
 
-module.exports = { embedAccountUsage, INJECTION_MARKER };
+function accountUsageSignals(text) {
+  const accountFunctions = [];
+  const tokenContexts = {};
+  const activeContexts = [];
+  const previousTokens = [];
+  const tokens = tokenizer(text, TOKEN_OPTS);
+  let token;
+  while ((token = tokens.getToken()).type.label !== 'eof') {
+    const label = token.type.label;
+    const name = label === 'name' ? `name:${token.value}` : label;
+    for (const context of activeContexts) {
+      context.tokens.push(name);
+      context.remaining--;
+    }
+    for (let index = activeContexts.length - 1; index >= 0; index--) {
+      if (activeContexts[index].remaining === 0) activeContexts.splice(index, 1);
+    }
+
+    let marker = label === 'string' ? DIAGNOSTIC_STRINGS.get(String(token.value)) : null;
+    if (!marker && label === 'string' && token.value === 'Account'
+      && previousTokens.at(-2) === 'name:accessibleLabel' && previousTokens.at(-1) === ':') {
+      marker = 'account-list-label';
+    }
+    if (marker && (tokenContexts[marker] || []).length < 4) {
+      const context = { tokens: [...previousTokens.slice(-160), `marker:${marker}`], remaining: 160 };
+      if (!tokenContexts[marker]) tokenContexts[marker] = [];
+      tokenContexts[marker].push(context.tokens);
+      activeContexts.push(context);
+    }
+
+    previousTokens.push(name);
+    if (previousTokens.length > 18) previousTokens.shift();
+  }
+
+  let cursor = -1;
+  while ((cursor = text.indexOf(REACT_ACCOUNT_DESCRIPTION, cursor + 1)) >= 0) {
+    const candidate = enclosingFunction(text, cursor);
+    if (!candidate || accountFunctions.some((item) => item.index === candidate.index)) continue;
+    const body = text.slice(candidate.index, candidate.end);
+    accountFunctions.push({
+      hasAccountList: body.includes(REACT_ACCOUNT_LIST),
+      hasAccessibleLabel: body.includes('accessibleLabel:'),
+      hasAccountEntry: /\.Entry\s*,\{description:/.test(body),
+      hasAccountLabel: /label:"[^"]*Account[^"]*"/.test(body),
+      hasPlanUsageEntry: /(?:Plan|Usage)\s*Entry/.test(body),
+      hasSettingsHeading: /(?:title|label):"Account(?: settings)?"/i.test(body),
+    });
+  }
+  return {
+    legacyAccount: text.includes(LEGACY_ACCOUNT_ANCHOR),
+    legacyPlanUsage: text.includes(LEGACY_PLAN_USAGE_ANCHOR),
+    reactAccountDescription: text.includes(REACT_ACCOUNT_DESCRIPTION),
+    reactAccountList: text.includes(REACT_ACCOUNT_LIST),
+    accountFunctions,
+    tokenContexts,
+    reactPlanUsageLog: REACT_PLAN_USAGE_ANCHORS.some((anchor) => text.includes(anchor)),
+    reactPlanUsageTitle: text.includes(REACT_PLAN_USAGE_TITLE),
+  };
+}
+
+module.exports = { accountUsageSignals, embedAccountUsage, INJECTION_MARKER };

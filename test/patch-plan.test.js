@@ -41,6 +41,20 @@ test('builds and commits a complete patch plan without mutating live files early
     const plan = buildPatchPlan(ctx);
     assert.equal(fs.readFileSync(target, 'utf8'), original);
     assert.equal(plan.report.files[targetRel], 1);
+    assert.deepEqual(plan.report.accountUsageFailures, [{
+      file: targetRel,
+      reason: 'react-account-anchor-missing',
+      signals: {
+        legacyAccount: false,
+        legacyPlanUsage: false,
+        reactAccountDescription: false,
+        reactAccountList: false,
+        accountFunctions: [],
+        tokenContexts: {},
+        reactPlanUsageLog: false,
+        reactPlanUsageTitle: false,
+      },
+    }]);
 
     commitFiles(plan.entries);
     const patched = fs.readFileSync(target, 'utf8');

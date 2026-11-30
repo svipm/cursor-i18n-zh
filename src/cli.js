@@ -11,7 +11,7 @@ const { CODE_TARGETS, NLS_MESSAGES, NLS_KEYS, PRODUCT_JSON } = require('./config
 const { discoverTargets } = require('./discover');
 const { loadDicts } = require('./dict');
 const { applyToText } = require('./engine');
-const { embedAccountUsage } = require('./settings-usage');
+const { accountUsageSignals, embedAccountUsage } = require('./settings-usage');
 const { buildPatchedNls, findLanguagePack, waitForLanguagePackRemoval } = require('./nls');
 const {
   backupDir,
@@ -288,6 +288,7 @@ function buildPatchPlan(ctx) {
     appliedAt: new Date().toISOString(),
     files: {},
     accountUsageEmbedded: [],
+    accountUsageFailures: [],
     misses: [],
   };
 
@@ -299,6 +300,13 @@ function buildPatchPlan(ctx) {
     for (const en of counts.keys()) hit.add(en);
     report.files[rel] = total;
     if (accountUsage.injected) report.accountUsageEmbedded.push(rel);
+    else if (accountUsage.reason !== 'already-present') {
+      report.accountUsageFailures.push({
+        file: rel,
+        reason: accountUsage.reason,
+        signals: accountUsageSignals(src),
+      });
+    }
     codeFiles.set(rel, text);
     entries.push({ target: path.join(ctx.appDir, rel), data: text });
   }
@@ -339,6 +347,9 @@ function logPatchPlan(ctx, plan, prefix) {
   }
   if (plan.report.accountUsageEmbedded.length) {
     log(`Cursor 账号页用量: 已嵌入 ${plan.report.accountUsageEmbedded.length} 个工作台入口包`);
+  }
+  for (const failure of plan.report.accountUsageFailures) {
+    log(`[账号用量入口跳过] ${failure.file}: ${failure.reason}`);
   }
   if (!plan.nls) {
     log(`[nls 跳过] 当前 Cursor 版本无 ${NLS_KEYS} 或 ${NLS_MESSAGES}`);

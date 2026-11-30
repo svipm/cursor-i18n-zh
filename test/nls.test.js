@@ -17,6 +17,7 @@ const {
   validateNlsPlaceholders,
   waitForLanguagePackRemoval,
 } = require('../src/nls');
+const { loadDicts } = require('../src/dict');
 const { toTraditional } = require('../src/locale');
 
 function tempDir(t) {
@@ -114,6 +115,25 @@ test('validates NLS placeholders as an order-independent multiset', () => {
     () => validateNlsPlaceholders('Open {0} with {1}', '使用 {0} 开启', 'module#key'),
     /module#key 占位符不一致/,
   );
+});
+
+test('preserves Cursor-specific NLS placeholders', () => {
+  const { nls } = loadDicts(path.join(__dirname, '..', 'dict'));
+  const expected = new Map([
+    ['vs/workbench/contrib/composer/electron-sandbox/webviewBrowserManager#passkeyHybridUnsupported', [0]],
+    ['vs/workbench/contrib/remote/electron-sandbox/remote.cursor.contribution#wslMntWorkspaceWarning.detail', [0, 1]],
+    ['vs/workbench/contrib/remote/electron-sandbox/remote.cursor.contribution#windowsWslPathWarning.extensionInstalled.detail', [0, 1]],
+    ['vs/workbench/contrib/composer/browser/capabilities/chimes#chimes.source', [0]],
+    ['vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursor.blame.hoverDelay', [0]],
+    ['vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlame.category', [0]],
+    ['vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlame.explorerContextMenu', [0]],
+    ['vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlameSubmenu', [0]],
+    ['vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlameConfigurationTitle', [0]],
+  ]);
+
+  for (const [key, placeholders] of expected) {
+    assert.deepEqual(extractNlsPlaceholders(nls[key]), placeholders, key);
+  }
 });
 
 test('skips language pack entries with mismatched placeholders and reports the count', () => {
@@ -287,6 +307,26 @@ test('rejects ambiguous duplicate keys and invalid dictionary placeholders', (t)
   assert.throws(
     () => buildPatchedNls(appDir, sourcePath, { 'module#same': '译文' }),
     /占位符不一致/,
+  );
+});
+
+test('reports every NLS dictionary placeholder mismatch in one validation run', (t) => {
+  const appDir = tempDir(t);
+  const sourcePath = path.join(appDir, 'original.messages.json');
+  const keysPath = path.join(appDir, 'backup', 'nls.keys.json');
+  writeJson(keysPath, [['module', ['first', 'second']]]);
+  writeJson(sourcePath, ['Open {0}', 'Move {0} to {1}']);
+
+  assert.throws(
+    () => buildPatchedNls(appDir, sourcePath, {
+      'module#first': '打开',
+      'module#second': '移动到 {0}',
+    }, { keysPath }),
+    (error) => {
+      assert.match(error.message, /module#first/);
+      assert.match(error.message, /module#second/);
+      return true;
+    },
   );
 });
 

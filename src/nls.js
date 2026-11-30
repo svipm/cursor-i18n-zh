@@ -228,6 +228,7 @@ function buildPatchedNls(appDir, srcPath, nlsDict = {}, options = {}) {
   assertUnambiguousNlsKeys(index, messages, Object.keys(nlsDict || {}));
   const sourceMessages = messages.slice();
   const unknown = [];
+  const placeholderIssues = [];
   // 词典是跨版本超集, 旧 Cursor 版本遗留的 key 属于预期情况. 只把"模块还在但 key
   // 没了"当作值得逐条提示的信号; 整个模块都不存在的计入旧版本残留统计, 不逐条刷屏.
   const knownModules = new Set();
@@ -242,7 +243,16 @@ function buildPatchedNls(appDir, srcPath, nlsDict = {}, options = {}) {
       continue;
     }
     if (typeof zh !== 'string' || !zh) continue;
-    for (const i of idxs) validateNlsPlaceholders(sourceMessages[i], zh, key);
+    for (const i of idxs) {
+      try {
+        validateNlsPlaceholders(sourceMessages[i], zh, key);
+      } catch (error) {
+        placeholderIssues.push(error.message);
+      }
+    }
+  }
+  if (placeholderIssues.length) {
+    throw new Error(`NLS 占位符不一致:\n- ${placeholderIssues.join('\n- ')}`);
   }
   const langPack = resolveLanguagePack(profile, options);
   const langPackStats = {};
