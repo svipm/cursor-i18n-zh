@@ -1072,6 +1072,7 @@ mod tests {
     #[test]
     fn reads_cursor_product_version_and_commit_for_compatibility_updates() {
         let app_dir = sandbox();
+        fs::create_dir_all(&app_dir).unwrap();
         fs::write(
             app_dir.join("product.json"),
             r#"{"version":"3.32.10","commit":"0123456789012345678901234567890123456789"}"#,
