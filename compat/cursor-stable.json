@@ -2,14 +2,14 @@
   "schema": 1,
   "channel": "stable",
   "platform": "win32-x64-user",
-  "version": "3.31.15",
-  "releaseCommit": "3eb8c13390837371c7c2f2013dc57fdbc802c753",
-  "commit": "3eb8c13390837371c7c2f2013dc57fdbc802c750",
-  "validatedAt": "2026-11-21T01:08:35.545Z",
+  "version": "3.33.38",
+  "releaseCommit": "a8bfc87b85413db79ee7568771c0de26b85f5150",
+  "commit": "a8bfc87b85413db79ee7568771c0de26b85f5150",
+  "validatedAt": "2026-12-09T09:03:30.445Z",
   "metrics": {
-    "codeReplacements": 12469,
-    "workbenchBundles": 4,
-    "accountUsageBundles": 2,
+    "codeReplacements": 10945,
+    "workbenchBundles": 5,
+    "accountUsageBundles": 0,
     "cursorNlsReplacements": 177
   },
   "gates": {
