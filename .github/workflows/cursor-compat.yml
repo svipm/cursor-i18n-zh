@@ -67,7 +67,7 @@ jobs:
       - name: Check the existing compatibility failure
         id: failure-state
         if: steps.release.outputs.changed == 'true'
-        uses: actions/actions/github-script@v9
+        uses: actions/github-script@v9
         env:
           CURSOR_VERSION: ${{ steps.release.outputs.version }}
           CURSOR_COMMIT: ${{ steps.release.outputs.commit }}
@@ -467,7 +467,7 @@ jobs:
       issues: write
     steps:
       - name: Create or update compatibility issue
-        uses: actions/actions/github-script@v9
+        uses: actions/github-script@v9
         env:
           CURSOR_VERSION: ${{ needs.detect.outputs.version }}
           CURSOR_COMMIT: ${{ needs.detect.outputs.commit }}
@@ -561,7 +561,7 @@ jobs:
       issues: write
     steps:
       - name: Close resolved compatibility issue
-        uses: actions/actions/github-script@v9
+        uses: actions/github-script@v9
         env:
           CURSOR_VERSION: ${{ needs.detect.outputs.version }}
           CURSOR_COMMIT: ${{ needs.detect.outputs.commit }}
