@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: 即使版本未变化也重新执行完整兼容性构建
+        description: 重新验证当前稳定版
         required: false
         default: false
         type: boolean
@@ -21,14 +21,28 @@ concurrency:
 jobs:
   detect:
     runs-on: windows-latest
+    permissions:
+      contents: read
+      issues: read
     outputs:
       changed: ${{ steps.release.outputs.changed }}
       version: ${{ steps.release.outputs.version }}
       commit: ${{ steps.release.outputs.commit }}
-      download_url: ${{ steps.release.outputs.download_url }}
+      heartbeat_needed: ${{ steps.heartbeat.outputs.needed }}
+      retry_known_failure: ${{ steps.failure-state.outputs.retry }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Check schedule activity
+        id: heartbeat
+        shell: pwsh
+        run: |
+          $lastCommit = [long](git log -1 --format=%ct)
+          $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $lastCommit
+          "needed=$($age -ge (30 * 86400))".ToLowerInvariant() | Add-Content -LiteralPath $env:GITHUB_OUTPUT
 
       - name: Detect Cursor stable release
         id: release
@@ -45,21 +59,66 @@ jobs:
           @"
           ## Cursor stable detection
 
-          - Version: `${{ steps.release.outputs.version }}`
-          - Commit: `${{ steps.release.outputs.commit }}`
-          - Build required: `${{ steps.release.outputs.changed }}`
+          - Version: ${{ steps.release.outputs.version }}
+          - Commit: ${{ steps.release.outputs.commit }}
+          - Build required: ${{ steps.release.outputs.changed }}
           "@ | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
+      - name: Check the existing compatibility failure
+        id: failure-state
+        if: steps.release.outputs.changed == 'true'
+        uses: actions/github-script@v7
+        env:
+          CURSOR_VERSION: ${{ steps.release.outputs.version }}
+          CURSOR_COMMIT: ${{ steps.release.outputs.commit }}
+          FORCE_COMPAT_CHECK: ${{ github.event_name == 'workflow_dispatch' && inputs.force == true }}
+        with:
+          script: |
+            const retry = 'true';
+            const title = 'Cursor 自动兼容构建持续失败';
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const existing = issues.find(issue => !issue.pull_request && issue.title === title);
+            const markerPattern = /<!-- cursor-compat-failure-state:(\{.*?\}) -->/s;
+            const match = existing && existing.body && existing.body.match(markerPattern);
+
+            if (match && process.env.FORCE_COMPAT_CHECK !== 'true' && context.eventName === 'schedule') {
+              try {
+                const previous = JSON.parse(match[1]);
+                if (
+                  previous.version === process.env.CURSOR_VERSION &&
+                  previous.releaseCommit === process.env.CURSOR_COMMIT &&
+                  previous.workflowSha === context.sha
+                ) {
+                  core.info(`Cursor ${process.env.CURSOR_VERSION} is already tracked as a known failure for this repository commit.`);
+                  core.setOutput('retry', 'false');
+                  await core.summary
+                    .addHeading('Known Cursor compatibility failure')
+                    .addRaw(`Cursor ${process.env.CURSOR_VERSION} is already tracked in issue #${existing.number} for this repository commit. The scheduled compatibility build was skipped to avoid duplicate notifications. Push a fix, change Cursor, or run the workflow manually with "重新验证当前稳定版" enabled to retry.`)
+                    .write();
+                  return;
+                }
+              } catch (error) {
+                core.warning(`Ignoring an unreadable compatibility failure marker: ${error.message}`);
+              }
+            }
+
+            core.setOutput('retry', retry);
+
   compatibility:
-    if: needs.detect.outputs.changed == 'true'
+    if: needs.detect.outputs.changed == 'true' && needs.detect.outputs.retry_known_failure != 'false'
     needs: detect
     runs-on: windows-latest
     timeout-minutes: 45
-    permissions:
-      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -67,16 +126,11 @@ jobs:
           node-version: '20'
           cache: npm
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: desktop-sample/src-tauri -> target
-
       - name: Install project dependencies
         run: npm ci
+
+      - name: Fetch Microsoft Chinese NLS snapshot
+        run: node scripts/sync-vscode-language-packs.js
 
       - name: Refresh and verify release metadata
         shell: pwsh
@@ -103,7 +157,7 @@ jobs:
             throw "Cursor installer signature is not valid: $($signature.Status)"
           }
           $subject = [string]$signature.SignerCertificate.Subject
-          if ($subject -notmatch 'Anysphere|Cursor') {
+          if ($subject -notmatch '^CN="Anysphere, Inc\.", O="Anysphere, Inc\."(?:,|$)') {
             throw "Unexpected Cursor installer signer: $subject"
           }
 
@@ -112,6 +166,9 @@ jobs:
           $installerLog = Join-Path $env:RUNNER_TEMP "cursor-install-$($release.version).log"
           $appDir = Join-Path $installRoot 'resources\app'
           $productPath = Join-Path $appDir 'product.json'
+          $nlsKeysPath = Join-Path $appDir 'out\nls.keys.json'
+          $nlsMessagesPath = Join-Path $appDir 'out\nls.messages.json'
+          $workbenchDir = Join-Path $appDir 'out\vs\workbench'
           $installerArguments = @(
             '/VERYSILENT',
             '/SUPPRESSMSGBOXES',
@@ -122,10 +179,12 @@ jobs:
             "/DIR=$installRoot",
             "/LOG=$installerLog"
           )
-          $process = Start-Process -FilePath $installer -ArgumentList $installerArguments -PassThru
+          $process = Start-Process -FilePath $installer -ArgumentList $installerArguments -WindowStyle Hidden -PassThru
           $deadline = [DateTime]::UtcNow.AddMinutes(12)
           $installedProduct = $null
           $lastIdentity = ''
+          $lastResourceSnapshot = ''
+          $stableResourceSnapshots = 0
           try {
             while ([DateTime]::UtcNow -lt $deadline) {
               $process.Refresh()
@@ -145,11 +204,40 @@ jobs:
                       Write-Warning "Cursor API commit $($release.commit) differs from signed installer product commit $($candidate.commit). Both identities will be recorded."
                     }
                     $installedProduct = $candidate
-                    break
                   }
                 } catch {
                   Write-Host "Cursor product.json is not ready yet: $($_.Exception.Message)"
                 }
+              }
+
+              $existingWorkbench = @()
+              if (Test-Path -LiteralPath $workbenchDir -PathType Container) {
+                $existingWorkbench = @(Get-ChildItem -LiteralPath $workbenchDir -Filter 'workbench.*.js' -File |
+                  Sort-Object -Property FullName)
+              }
+              if ($null -ne $installedProduct -and $existingWorkbench.Count -gt 0 -and
+                  (Test-Path -LiteralPath $nlsKeysPath -PathType Leaf) -and
+                  (Test-Path -LiteralPath $nlsMessagesPath -PathType Leaf)) {
+                $resourceFiles = @((Get-Item -LiteralPath $productPath),
+                  (Get-Item -LiteralPath $nlsKeysPath),
+                  (Get-Item -LiteralPath $nlsMessagesPath)) + $existingWorkbench
+                $snapshot = ($resourceFiles | ForEach-Object {
+                  $file = $_
+                  "$($file.FullName)|$($file.Length)|$($file.LastWriteTimeUtc.Ticks)"
+                }) -join "`n"
+                if ($snapshot -eq $lastResourceSnapshot) {
+                  $stableResourceSnapshots++
+                } else {
+                  $lastResourceSnapshot = $snapshot
+                  $stableResourceSnapshots = 1
+                }
+                if ($stableResourceSnapshots -ge 3) {
+                  Write-Host "Cursor resource files are present and stable across $stableResourceSnapshots installer polls."
+                  break
+                }
+              } else {
+                $lastResourceSnapshot = ''
+                $stableResourceSnapshots = 0
               }
               Start-Sleep -Seconds 3
             }
@@ -167,37 +255,86 @@ jobs:
               Get-Content -LiteralPath $installerLog -Tail 160
             }
           }
-          if ($null -eq $installedProduct) {
-            throw "Cursor $($release.version) was not installed with the expected commit within 12 minutes. Last identity: $lastIdentity"
+          if ($null -eq $installedProduct -or $stableResourceSnapshots -lt 3) {
+            throw "Cursor $($release.version) was not installed with the expected commit and stable resources within 12 minutes. Last identity: $lastIdentity"
           }
           "CURSOR_APP_DIR=$appDir" | Add-Content -LiteralPath $env:GITHUB_ENV
           "CURSOR_INSTALLER_SIGNER=$subject" | Add-Content -LiteralPath $env:GITHUB_ENV
           "CURSOR_INSTALLED_COMMIT=$($installedProduct.commit)" | Add-Content -LiteralPath $env:GITHUB_ENV
 
       - name: Run project tests
-        run: npm test
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm test
+          if ($LASTEXITCODE -ne 0) { throw "npm test failed with exit code $LASTEXITCODE" }
+          npm run dict-check -- --locale zh-cn
+          if ($LASTEXITCODE -ne 0) { throw "Simplified Chinese dictionary check failed with exit code $LASTEXITCODE" }
+          npm run dict-check -- --locale zh-tw
+          if ($LASTEXITCODE -ne 0) { throw "Traditional Chinese dictionary check failed with exit code $LASTEXITCODE" }
+          npm run security-check
+          if ($LASTEXITCODE -ne 0) { throw "Sensitive information scan failed with exit code $LASTEXITCODE" }
 
       - name: Check Simplified Chinese compatibility
+        env:
+          CURSOR_I18N_PREFER_EMBEDDED_LANGUAGE_PACK: '1'
         run: node scripts/cursor-compat.js --locale zh-cn --baseline compat/cursor-stable.json --output build/cursor-compat-zh-cn.json
 
       - name: Check Traditional Chinese compatibility
+        env:
+          CURSOR_I18N_PREFER_EMBEDDED_LANGUAGE_PACK: '1'
         run: node scripts/cursor-compat.js --locale zh-tw --baseline compat/cursor-stable.json --output build/cursor-compat-zh-tw.json
 
       - name: Scan upstream UI text candidates
         run: node src/cli.js scan
 
       - name: Package Windows helper
-        run: npm run package
-
-      - name: Test desktop workbench
-        run: cargo test --locked --manifest-path desktop-sample/src-tauri/Cargo.toml
-
-      - name: Build desktop workbench
-        run: cargo build --release --locked --manifest-path desktop-sample/src-tauri/Cargo.toml
-
-      - name: Package desktop workbench
         shell: pwsh
-        run: ./scripts/package-desktop.ps1
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm run package
+          if ($LASTEXITCODE -ne 0) { throw "Windows helper packaging failed with exit code $LASTEXITCODE" }
+
+      - name: Prepare verified Release assets
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node scripts/prepare-cursor-compat-release.js
+          if ($LASTEXITCODE -ne 0) { throw "Compatibility Release manifest preparation failed with exit code $LASTEXITCODE" }
+          Copy-Item -LiteralPath 'compat/cursor-stable.json' -Destination 'dist/cursor-stable.json'
+          node scripts/update-cursor-baseline.js --output dist/cursor-stable.json
+          if ($LASTEXITCODE -ne 0) { throw "Cursor compatibility baseline preparation failed with exit code $LASTEXITCODE" }
+
+      - name: Smoke test Windows PowerShell 5.1 engine extraction
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $archive = (Resolve-Path 'dist/cursor-i18n-zh-windows.zip').Path
+          $stage = Join-Path $env:RUNNER_TEMP 'cursor-engine-extraction-smoke'
+          if (Test-Path -LiteralPath $stage) {
+            Remove-Item -LiteralPath $stage -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          $env:I18N_CURSOR_ENGINE_ZIP = $archive
+          $env:I18N_CURSOR_ENGINE_STAGING = $stage
+          $env:I18N_CURSOR_ENGINE_SHA256 = $hash
+          $script = Get-Content -LiteralPath 'desktop-sample/resources/windows/extract-cursor-engine.ps1' -Raw
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+          $powershell51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          try {
+            & $powershell51 -NoLogo -NoProfile -NonInteractive -EncodedCommand $encoded
+            if ($LASTEXITCODE -ne 0) { throw "Windows PowerShell 5.1 extraction failed with exit code $LASTEXITCODE" }
+            node (Join-Path $stage 'src\cli.js') --help
+            if ($LASTEXITCODE -ne 0) { throw "Extracted engine CLI smoke test failed with exit code $LASTEXITCODE" }
+          } finally {
+            Remove-Item Env:I18N_CURSOR_ENGINE_ZIP -ErrorAction SilentlyContinue
+            Remove-Item Env:I18N_CURSOR_ENGINE_STAGING -ErrorAction SilentlyContinue
+            Remove-Item Env:I18N_CURSOR_ENGINE_SHA256 -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $stage) {
+              Remove-Item -LiteralPath $stage -Recurse -Force
+            }
+          }
 
       - name: Upload compatibility reports
         if: always()
@@ -210,32 +347,17 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Upload validated Windows build
+      - name: Hand off verified package to publisher
         uses: actions/upload-artifact@v4
         with:
-          name: localization-workbench-cursor-${{ needs.detect.outputs.version }}
+          name: cursor-compat-release-assets
           path: |
             dist/cursor-i18n-zh-windows.zip
-            dist/localization-workbench-v*.exe
-            dist/localization-workbench-v*-windows.zip
-            dist/SHA256SUMS.txt
-          retention-days: 30
-
-      - name: Record validated Cursor stable version
-        if: github.ref_name == github.event.repository.default_branch
-        shell: pwsh
-        env:
-          CURSOR_VERSION: ${{ needs.detect.outputs.version }}
-        run: |
-          node scripts/update-cursor-baseline.js --release build/cursor-release.json --report build/cursor-compat-zh-cn.json
-          if (!(git diff --quiet -- compat/cursor-stable.json)) {
-            git config user.name 'github-actions[bot]'
-            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git add compat/cursor-stable.json
-            git commit -m "Validate Cursor $env:CURSOR_VERSION"
-            git pull --rebase origin $env:GITHUB_REF_NAME
-            git push origin "HEAD:$env:GITHUB_REF_NAME"
-          }
+            dist/cursor-compat.json
+            dist/SHA256SUMS-cursor.txt
+            dist/cursor-stable.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Write compatibility summary
         shell: pwsh
@@ -245,21 +367,101 @@ jobs:
           @"
           ## Cursor ${{ needs.detect.outputs.version }} compatibility passed
 
-          - Commit: `${{ needs.detect.outputs.commit }}`
-          - Installed product commit: `$env:CURSOR_INSTALLED_COMMIT`
-          - Installer signer: `$env:CURSOR_INSTALLER_SIGNER`
-          - Code replacements: `$($metrics.codeReplacements)`
-          - Workbench bundles: `$($metrics.workbenchBundles)`
-          - Account usage bundles: `$($metrics.accountUsageBundles)`
-          - Cursor NLS replacements: `$($metrics.cursorNlsReplacements)`
-          - Result: Windows EXE and portable packages uploaded as workflow artifacts
+          - API commit: ${{ needs.detect.outputs.commit }}
+          - Product commit: $env:CURSOR_INSTALLED_COMMIT
+          - Installer signer: $env:CURSOR_INSTALLER_SIGNER
+          - Code replacements: $($metrics.codeReplacements)
+          - Workbench bundles: $($metrics.workbenchBundles)
+          - Optional account usage bundles: $($metrics.accountUsageBundles)
+          - Cursor NLS replacements: $($metrics.cursorNlsReplacements)
           "@ | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
+  publish:
+    if: github.ref_name == github.event.repository.default_branch
+    needs: [detect, compatibility]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Download verified package
+        uses: actions/download-artifact@v4
+        with:
+          name: cursor-compat-release-assets
+          path: dist
+
+      - name: Publish Cursor compatibility package
+        id: release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_VERSION: ${{ needs.detect.outputs.version }}
+          EXPECTED_RELEASE_COMMIT: ${{ needs.detect.outputs.commit }}
+        run: ./scripts/publish-cursor-compat.ps1
+
+      - name: Record validated Cursor stable version
+        shell: pwsh
+        env:
+          CURSOR_VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          Copy-Item -LiteralPath 'dist/cursor-stable.json' -Destination 'compat/cursor-stable.json'
+          if (!(git diff --quiet -- compat/cursor-stable.json)) {
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add compat/cursor-stable.json
+            git commit -m "Validate Cursor $env:CURSOR_VERSION"
+            git pull --rebase origin $env:GITHUB_REF_NAME
+            git push origin "HEAD:$env:GITHUB_REF_NAME"
+          }
+
+      - name: Link compatibility Release
+        shell: pwsh
+        env:
+          RELEASE_URL: ${{ steps.release.outputs.url }}
+        run: |
+          "[下载已验证的 Cursor 中文兼容包]($env:RELEASE_URL)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+
+  keep-schedule-active:
+    if: >-
+      always() && github.event_name == 'schedule' &&
+      github.ref_name == github.event.repository.default_branch &&
+      needs.detect.outputs.heartbeat_needed == 'true' && needs.publish.result != 'success'
+    needs: [detect, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      # Public GitHub repositories lose scheduled Actions after 60 days without activity.
+      - name: Keep the compatibility schedule active
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          last_commit="$(git log -1 --format=%ct)"
+          if (( $(date +%s) - last_commit < 30 * 86400 )); then
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit --allow-empty -m 'Keep Cursor compatibility checks scheduled'
+          git push origin "HEAD:$DEFAULT_BRANCH"
+
   report-failure:
-    if: always() && needs.detect.outputs.changed == 'true' && needs.compatibility.result != 'success'
+    if: >-
+      always() && github.ref_name == github.event.repository.default_branch && needs.detect.outputs.changed == 'true' &&
+      (needs.compatibility.result == 'failure' || needs.compatibility.result == 'cancelled' ||
+      needs.publish.result == 'failure' || needs.publish.result == 'cancelled')
     needs:
       - detect
       - compatibility
+      - publish
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -270,26 +472,71 @@ jobs:
           CURSOR_VERSION: ${{ needs.detect.outputs.version }}
           CURSOR_COMMIT: ${{ needs.detect.outputs.commit }}
           COMPATIBILITY_RESULT: ${{ needs.compatibility.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
         with:
           script: |
-            const title = `Cursor ${process.env.CURSOR_VERSION} 自动兼容构建失败`;
+            const title = 'Cursor 自动兼容构建持续失败';
+            const state = {
+              version: process.env.CURSOR_VERSION,
+              releaseCommit: process.env.CURSOR_COMMIT,
+              workflowSha: context.sha,
+              compatibility: process.env.COMPATIBILITY_RESULT,
+              publish: process.env.PUBLISH_RESULT,
+            };
+            const marker = `<!-- cursor-compat-failure-state:${JSON.stringify(state)} -->`;
             const body = [
               `Cursor stable ${process.env.CURSOR_VERSION} (${process.env.CURSOR_COMMIT}) 未通过自动兼容构建.`,
-              `任务结果: ${process.env.COMPATIBILITY_RESULT}.`,
+              `兼容验证: ${process.env.COMPATIBILITY_RESULT}. 发布: ${process.env.PUBLISH_RESULT}.`,
               '',
               `运行记录: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
               '',
-              '请检查官方安装结构, 兼容性报告, 词典命中率和账号用量入口锚点.',
+              '运行报告包含官方安装状态、双语兼容门禁和发布结果。',
+              '',
+              marker,
             ].join('\n');
-            const issues = await github.rest.issues.listForRepo({
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               state: 'open',
               per_page: 100,
             });
-            const existing = issues.data.find(issue => !issue.pull_request && issue.title === title);
+            const existing = issues.find(issue => !issue.pull_request && issue.title === title);
             if (existing) {
+              const markerPattern = /<!-- cursor-compat-failure-state:(\{.*?\}) -->/s;
+              const match = existing.body && existing.body.match(markerPattern);
+              if (match) {
+                try {
+                  const previous = JSON.parse(match[1]);
+                  if (
+                    previous.version === state.version &&
+                    previous.releaseCommit === state.releaseCommit &&
+                    previous.workflowSha === state.workflowSha &&
+                    previous.compatibility === state.compatibility &&
+                    previous.publish === state.publish
+                  ) {
+                    core.info(`The existing compatibility issue #${existing.number} already records this exact failure.`);
+                    return;
+                  }
+                } catch (error) {
+                  core.warning(`Ignoring an unreadable compatibility failure marker: ${error.message}`);
+                }
+              }
               await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                body: [
+                  `检测到新的自动兼容失败状态.`,
+                  '',
+                  `- Cursor: ${process.env.CURSOR_VERSION}`,
+                  `- Release commit: ${process.env.CURSOR_COMMIT}`,
+                  `- Workflow commit: ${context.sha}`,
+                  `- 兼容验证: ${process.env.COMPATIBILITY_RESULT}`,
+                  `- 发布: ${process.env.PUBLISH_RESULT}`,
+                  `- 运行记录: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+                ].join('\n'),
+              });
+              await github.rest.issues.update({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: existing.number,
@@ -305,10 +552,10 @@ jobs:
             }
 
   resolve-failure:
-    if: always() && needs.detect.outputs.changed == 'true' && needs.compatibility.result == 'success'
+    if: always() && needs.publish.result == 'success'
     needs:
       - detect
-      - compatibility
+      - publish
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -320,14 +567,14 @@ jobs:
           CURSOR_COMMIT: ${{ needs.detect.outputs.commit }}
         with:
           script: |
-            const title = `Cursor ${process.env.CURSOR_VERSION} 自动兼容构建失败`;
-            const issues = await github.rest.issues.listForRepo({
+            const title = 'Cursor 自动兼容构建持续失败';
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               state: 'open',
               per_page: 100,
             });
-            const existing = issues.data.find(issue => !issue.pull_request && issue.title === title);
+            const existing = issues.find(issue => !issue.pull_request && issue.title === title);
             if (existing) {
               await github.rest.issues.createComment({
                 owner: context.repo.owner,
