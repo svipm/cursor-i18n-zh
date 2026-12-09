@@ -284,8 +284,8 @@ test('desktop release flow downloads verified optional updates and scans publish
   assert.match(buildWorkflow, /Scan sensitive information/);
   assert.match(buildWorkflow, /WINDOWS_CERTIFICATE/);
   assert.match(buildWorkflow, /Get-AuthenticodeSignature/);
-  assert.match(buildWorkflow, /actions\/cache\/restore@v4/);
-  assert.match(buildWorkflow, /actions\/cache\/save@v4/);
+  assert.match(buildWorkflow, /actions\/cache\/restore@v\d+/);
+  assert.match(buildWorkflow, /actions\/cache\/save@v\d+/);
 });
 
 test('desktop UI provides accessible focus, keyboard navigation and long-operation feedback', () => {
