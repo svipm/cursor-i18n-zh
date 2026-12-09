@@ -8,6 +8,12 @@ const state = {
   updateDownloading: false,
   updateDownloadPercent: 0,
   updateProgressHideTimer: null,
+  cursorCompatibility: null,
+  cursorCompatibilityChecking: false,
+  cursorCompatibilityCheckedAt: 0,
+  cursorCompatibilityUpdating: false,
+  cursorCompatibilityAutoUpdate: false,
+  cursorCompatibilityProgressHideTimer: null,
   githubProjects: [],
   githubProjectsLoading: false,
   githubProjectsLoaded: false,
@@ -36,6 +42,7 @@ const state = {
   running: false,
   activeOperation: null,
   modalCompletedAction: null,
+  initialized: false,
   firstRunRequired: false,
   firstRunResolve: null,
   environment: { isAdmin: false },
@@ -43,6 +50,8 @@ const state = {
 
 const FIRST_RUN_CONSENT_KEY = "i18nWorkbench.firstRunConsent.v2";
 const EXTENSION_GUIDE_KEY = "i18nWorkbench.extensionGuide.v1";
+const CURSOR_COMPAT_AUTO_UPDATE_KEY = "i18nWorkbench.cursorCompatibilityAutoUpdate.v1";
+const CURSOR_COMPAT_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
@@ -95,6 +104,23 @@ function saveFirstRunConsent() {
     return true;
   } catch {
     return false;
+  }
+}
+
+function readCursorCompatibilityAutoUpdate() {
+  try {
+    return window.localStorage.getItem(CURSOR_COMPAT_AUTO_UPDATE_KEY) !== "disabled";
+  } catch {
+    return true;
+  }
+}
+
+function saveCursorCompatibilityAutoUpdate(enabled) {
+  state.cursorCompatibilityAutoUpdate = Boolean(enabled);
+  try {
+    window.localStorage.setItem(CURSOR_COMPAT_AUTO_UPDATE_KEY, enabled ? "enabled" : "disabled");
+  } catch (error) {
+    addLog("WARN", `无法保存自动更新偏好: ${normalizeError(error)}`);
   }
 }
 
@@ -175,7 +201,7 @@ function browserFallbackApps() {
   return [
     {
       id: "cursor", name: "Cursor", installed: true, ready: true, path: "浏览器预览模式",
-      version: "preview", state: "适配器可用", stateTone: "success", adapterVersion: "0.4.4",
+      version: "preview", state: "适配器可用", stateTone: "success", adapterVersion: "0.4.5",
       backupAvailable: true, backupPath: "浏览器预览模式\\backup\\preview", backupFiles: 7,
       backupMessage: "浏览器预览样例: 7 个文件已通过完整性校验", localized: false, reason: null,
       autoCompatible: true, compatibilityMessage: "已按资源结构自动适配未来 Cursor 版本, 安装前仍会执行完整语法预检",
@@ -233,13 +259,13 @@ function browserFallbackUsage() {
 
 function browserFallbackUpdateStatus() {
   return {
-    currentVersion: "0.4.4",
-    latestVersion: "0.4.4",
+    currentVersion: "0.4.5",
+    latestVersion: "0.4.5",
     updateAvailable: false,
     currentAhead: false,
     releaseUrl: "https://github.com/svipm/cursor-i18n-zh/releases",
     publishedAt: new Date().toISOString(),
-    message: "浏览器预览样例: 当前 v0.4.4 已是最新版本",
+    message: "浏览器预览样例: 当前 v0.4.5 已是最新版本",
   };
 }
 
@@ -389,9 +415,207 @@ async function loadEnvironment() {
 }
 
 async function refreshEnvironmentAndApps() {
-  if (state.running || state.environmentLoading) return;
+  if (!state.initialized || state.running || state.environmentLoading || state.cursorCompatibilityUpdating) return;
   await loadEnvironment();
   await scanApps();
+  void loadCursorCompatibilityStatus({ force: true });
+}
+
+function setCursorCompatibilityProgress(percent, message, tone = "active") {
+  const value = Math.max(0, Math.min(100, Number(percent) || 0));
+  const progress = $("#cursorCompatProgress");
+  progress.classList.remove("hidden", "complete", "failed");
+  if (tone !== "active") progress.classList.add(tone);
+  $("#cursorCompatProgressText").textContent = message;
+  $("#cursorCompatProgressValue").textContent = `${value}%`;
+  $("#cursorCompatProgressBar").style.width = `${value}%`;
+}
+
+function hideCursorCompatibilityProgress() {
+  window.clearTimeout(state.cursorCompatibilityProgressHideTimer);
+  state.cursorCompatibilityProgressHideTimer = null;
+  $("#cursorCompatProgress").classList.add("hidden");
+}
+
+function cursorCompatibilityUpdateReady(status) {
+  return status?.state === "available" && !status.managedEngineCurrent
+    && Boolean(status.version && status.productCommit && status.appDir && status.engineVersion);
+}
+
+function updateCursorCompatibilityButtons() {
+  const busy = state.cursorCompatibilityChecking || state.cursorCompatibilityUpdating;
+  $("#checkCursorCompatibilityButton").disabled = !invoke || !state.initialized || busy;
+  $("#updateCursorCompatibilityButton").disabled = busy || state.running || !state.initialized;
+  $("#viewCursorCompatibilityButton").disabled = state.cursorCompatibilityChecking;
+}
+
+function renderCursorCompatibility(status) {
+  state.cursorCompatibility = status;
+  const card = $("#cursorCompatCard");
+  const statePill = $("#cursorCompatState");
+  const displays = {
+    preview: ["桌面版功能", "waiting", "neutral"],
+    unsupported: ["当前环境不支持", "failed", "warning"],
+    missing: ["未找到 Cursor", "waiting", "neutral"],
+    failed: ["检查失败", "failed", "warning"],
+    waiting: ["等待兼容验证", "waiting", "neutral"],
+    available: status.managedEngineCurrent
+      ? ["引擎已就绪", "ready", "success"]
+      : ["兼容包已验证", "available", "warning"],
+  };
+  const [label, cardTone, tone] = status.updateError
+    ? ["更新失败", "failed", "warning"]
+    : displays[status.state] || ["状态未知", "failed", "warning"];
+  card.className = `runtime-card cursor-compat-card ${cardTone}`;
+  card.setAttribute("aria-busy", "false");
+  statePill.className = `pill ${tone}`;
+  statePill.textContent = label;
+  $("#cursorCompatMessage").textContent = status.updateError || status.message || "未收到兼容性状态。";
+  $("#cursorCompatVersion").textContent = status.version || "--";
+  $("#cursorCompatCommit").textContent = status.productCommit ? status.productCommit.slice(0, 12) : "--";
+  $("#cursorCompatCommit").title = status.productCommit || "";
+  $("#cursorCompatEngineVersion").textContent = status.engineVersion || "--";
+  const cursorPath = $("#cursorCompatAppPath");
+  cursorPath.hidden = !status.appDir;
+  cursorPath.textContent = status.appDir ? `Cursor 目录: ${status.appDir}` : "";
+  cursorPath.title = status.appDir || "";
+  const enginePath = $("#cursorCompatEnginePath");
+  enginePath.hidden = !status.managedEnginePath;
+  enginePath.textContent = status.managedEnginePath ? `已安装引擎: ${status.managedEnginePath}` : "";
+  enginePath.title = status.managedEnginePath || "";
+  const validatedAt = status.validatedAt ? new Date(status.validatedAt) : null;
+  $("#cursorCompatValidatedAt").textContent = validatedAt && Number.isFinite(validatedAt.getTime())
+    ? `最后验证于 ${new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }).format(validatedAt)}`
+    : "尚无兼容验证记录";
+
+  const locales = $("#cursorCompatLocales");
+  locales.replaceChildren();
+  if (status.locales) {
+    for (const [locale, label] of [["zh-cn", "简体中文"], ["zh-tw", "繁體中文"]]) {
+      const item = status.locales[locale];
+      const badge = document.createElement("span");
+      const available = Boolean(item?.accountUsageEmbedded);
+      badge.className = available ? "ready" : "pending";
+      badge.textContent = `${label} 账号用量入口${available ? "已验证" : "未验证"}`;
+      locales.appendChild(badge);
+    }
+  }
+
+  $("#cursorCompatAutoUpdateRow").hidden = !invoke || status.state === "unsupported";
+  $("#cursorCompatAutoUpdate").checked = state.cursorCompatibilityAutoUpdate;
+  const updateButton = $("#updateCursorCompatibilityButton");
+  updateButton.hidden = !cursorCompatibilityUpdateReady(status);
+  updateButton.textContent = status.managedEngineInstalled ? "更新汉化引擎" : "下载汉化引擎";
+  $("#viewCursorCompatibilityButton").hidden = !status.releaseUrl;
+  $("#cursorCompatProgressStatus").textContent = status.updateError
+    ? "更新失败, 可以重新检查或重试"
+    : status.state === "failed" ? "检查失败, 可以重新检查"
+      : status.state !== "available" ? ""
+        : status.managedEngineCurrent ? "当前匹配的验证引擎已安装"
+          : status.managedEngineInstalled ? "发现新验证包, 当前引擎仍可用"
+            : "下载经过验证的引擎以供本机汉化使用";
+  updateCursorCompatibilityButtons();
+}
+
+async function loadCursorCompatibilityStatus({ force = false } = {}) {
+  if (!state.initialized) return;
+  if (!invoke) {
+    renderCursorCompatibility({ state: "preview", message: "请在桌面工作台检查本机 Cursor 兼容性。" });
+    return;
+  }
+  if (state.cursorCompatibilityChecking || state.cursorCompatibilityUpdating) return;
+  if (!force && Date.now() - state.cursorCompatibilityCheckedAt < 60_000) return;
+  state.cursorCompatibilityChecking = true;
+  hideCursorCompatibilityProgress();
+  const card = $("#cursorCompatCard");
+  card.className = "runtime-card cursor-compat-card checking";
+  card.setAttribute("aria-busy", "true");
+  $("#cursorCompatState").className = "pill neutral";
+  $("#cursorCompatState").textContent = "正在检查";
+  $("#cursorCompatMessage").textContent = "正在查找与当前 Cursor 构建匹配的验证记录...";
+  updateCursorCompatibilityButtons();
+
+  let status;
+  try {
+    status = await invoke("check_cursor_compatibility");
+  } catch (error) {
+    const message = normalizeError(error);
+    status = {
+      state: "failed",
+      message: `${message}。可以重新检查。`,
+    };
+    addLog("WARN", `Cursor 兼容引擎检查失败: ${message}`);
+  } finally {
+    state.cursorCompatibilityCheckedAt = Date.now();
+    state.cursorCompatibilityChecking = false;
+  }
+  renderCursorCompatibility(status);
+  if (state.cursorCompatibilityAutoUpdate && cursorCompatibilityUpdateReady(status)) {
+    void updateCursorCompatibility({ automatic: true });
+  }
+}
+
+async function openCursorCompatibilityRelease() {
+  const url = state.cursorCompatibility?.releaseUrl;
+  if (!invoke || !url || state.cursorCompatibilityChecking) return;
+  try {
+    await invoke("open_cursor_compat_release", { url });
+  } catch (error) {
+    const message = normalizeError(error);
+    addLog("WARN", `打开 Cursor 兼容验证记录失败: ${message}`);
+    showToast("无法打开兼容验证记录.", "warning");
+  }
+}
+
+async function updateCursorCompatibility({ automatic = false } = {}) {
+  if (!invoke || !state.initialized || state.running || state.cursorCompatibilityChecking || state.cursorCompatibilityUpdating) return;
+  const status = state.cursorCompatibility;
+  if (!cursorCompatibilityUpdateReady(status)) {
+    if (!automatic) showToast("请先检查当前 Cursor 构建的兼容包。", "warning");
+    return;
+  }
+  state.cursorCompatibilityUpdating = true;
+  hideCursorCompatibilityProgress();
+  delete status.updateError;
+  renderCursorCompatibility(status);
+  $("#scanButton").disabled = true;
+  $("#updateCursorCompatibilityButton").textContent = automatic ? "正在自动更新..." : "正在更新...";
+  updateBackupActionButtons();
+  updateBackupHistoryButtons();
+  updateActionButtons();
+  setCursorCompatibilityProgress(1, "正在下载并验证匹配的引擎...");
+  try {
+    const result = await invoke("update_cursor_compatibility", {
+      request: {
+        expectedVersion: status.version,
+        expectedProductCommit: status.productCommit,
+        expectedAppDir: status.appDir,
+      },
+    });
+    addLog("DONE", `Cursor ${result.version} 汉化引擎已通过 SHA256 校验并启用: ${result.managedEnginePath}`);
+    setCursorCompatibilityProgress(100, "引擎已通过校验并启用", "complete");
+    status.managedEngineInstalled = true;
+    status.managedEngineCurrent = true;
+    status.managedEnginePath = result.managedEnginePath;
+    status.message = `当前 Cursor ${result.version} 已匹配经过验证的汉化引擎。`;
+    if (!automatic) showToast(`Cursor ${result.version} 汉化引擎已就绪。`, "success");
+    state.cursorCompatibilityProgressHideTimer = window.setTimeout(hideCursorCompatibilityProgress, 4500);
+  } catch (error) {
+    const message = normalizeError(error);
+    status.updateError = `${message}。可以重新检查或重试。`;
+    addLog("WARN", `Cursor 兼容引擎${automatic ? "自动" : "手动"}更新失败: ${message}`);
+    setCursorCompatibilityProgress(0, "兼容引擎更新失败", "failed");
+    if (!automatic) showToast("Cursor 汉化引擎更新失败。", "warning");
+    state.cursorCompatibilityProgressHideTimer = window.setTimeout(hideCursorCompatibilityProgress, 7000);
+  } finally {
+    state.cursorCompatibilityUpdating = false;
+    renderCursorCompatibility(status);
+    $("#scanButton").disabled = state.running;
+    updateBackupActionButtons();
+    updateBackupHistoryButtons();
+    updateActionButtons();
+  }
+  if (status.managedEngineCurrent) await scanApps();
 }
 
 function updateAppCard(app) {
@@ -444,7 +668,7 @@ function updateBackupActionButtons() {
   const consent = $("#backupConsentCheckbox").checked;
   $$(".backup-action[data-backup-app]").forEach((button) => {
     const app = state.apps.find((item) => item.id === button.dataset.backupApp);
-    button.disabled = state.running || !consent || !app?.ready;
+    button.disabled = state.running || state.cursorCompatibilityUpdating || !consent || !app?.ready;
   });
 }
 
@@ -484,7 +708,7 @@ function updateBackupHistoryButtons() {
   $$("[data-restore-backup]").forEach((button) => {
     const record = state.backups.find((item) => item.id === button.dataset.restoreBackup);
     const blocked = record ? restoreBlockedReason(record) : "备份记录不存在";
-    button.disabled = state.running || Boolean(blocked) || !record?.canRestore;
+    button.disabled = state.running || state.cursorCompatibilityUpdating || Boolean(blocked) || !record?.canRestore;
     button.title = state.running ? "当前有操作正在执行" : blocked;
   });
 }
@@ -689,7 +913,7 @@ async function downloadLatestUpdate() {
   try {
     const result = invoke
       ? await invoke("download_latest_update")
-      : { version: "0.4.4", path: "D:\\Downloads\\localization-workbench.zip", sha256: "demo", cached: false };
+      : { version: "0.4.5", path: "D:\\Downloads\\localization-workbench.zip", sha256: "demo", cached: false };
     addLog("DONE", `更新包 v${result.version} ${result.cached ? "已从本地缓存复用" : "已流式下载"}并通过 SHA256 校验: ${result.path}`);
     setUpdateDownloadProgress(100, result.cached ? "本地缓存已通过 SHA256 校验" : "更新包已下载并通过 SHA256 校验", "complete");
     showToast(`更新包 v${result.version} ${result.cached ? "缓存已校验" : "下载已完成"}.`, "success");
@@ -2487,9 +2711,9 @@ function updateActionButtons() {
   }
   const consent = $("#consentCheckbox").checked;
   const needsAdmin = !state.environment.isAdmin && (app.id === "claude" || state.environment.platform === "macos");
-  $("#previewButton").disabled = state.running || !app.ready;
-  installButton.disabled = state.running || !app.ready || !app.backupAvailable || !consent || needsAdmin;
-  restoreButton.disabled = state.running || !app.ready || !app.backupAvailable || !consent || needsAdmin;
+  $("#previewButton").disabled = state.running || state.cursorCompatibilityUpdating || !app.ready;
+  installButton.disabled = state.running || state.cursorCompatibilityUpdating || !app.ready || !app.backupAvailable || !consent || needsAdmin;
+  restoreButton.disabled = state.running || state.cursorCompatibilityUpdating || !app.ready || !app.backupAvailable || !consent || needsAdmin;
   restoreButton.textContent = "恢复原版";
   restoreButton.title = "";
   installButton.textContent = "安装汉化";
@@ -2509,6 +2733,10 @@ function updateModalBackupGate(app) {
 }
 
 function openModal(appId) {
+  if (state.cursorCompatibilityUpdating) {
+    showToast("Cursor 汉化引擎正在更新, 请稍后重试。", "warning");
+    return;
+  }
   const app = state.apps.find((item) => item.id === appId);
   if (!app?.ready) {
     showToast(app?.reason || "该应用尚未就绪.", "warning");
@@ -2570,7 +2798,7 @@ function setBackupRestoreProgress(percent, message) {
 
 async function runBackup(appId) {
   const app = state.apps.find((item) => item.id === appId);
-  if (!app?.ready || state.running) return;
+  if (!app?.ready || state.running || state.cursorCompatibilityUpdating) return;
   if (!invoke) {
     showToast("浏览器预览模式不会执行本机备份.", "warning");
     return;
@@ -2617,7 +2845,7 @@ async function runBackup(appId) {
 
 async function runBackupRestore(recordId) {
   const record = state.backups.find((item) => item.id === recordId);
-  if (!record || state.running) return;
+  if (!record || state.running || state.cursorCompatibilityUpdating) return;
   const blocked = restoreBlockedReason(record);
   if (!record.canRestore || blocked) {
     showToast(blocked || record.detail || "当前备份不可恢复.", "warning");
@@ -2671,7 +2899,7 @@ async function runBackupRestore(recordId) {
 
 async function runAction(action) {
   const app = selectedStatus();
-  if (!app || state.running) return;
+  if (!app || state.running || state.cursorCompatibilityUpdating) return;
   if (!invoke) {
     showToast("浏览器预览模式不会执行本机操作.", "warning");
     return;
@@ -2742,6 +2970,10 @@ async function registerProgressListener() {
     if (!state.updateDownloading) return;
     setUpdateDownloadProgress(payload.percent, payload.message);
   });
+  await listen("cursor-compat-download-progress", ({ payload }) => {
+    if (!state.cursorCompatibilityUpdating) return;
+    setCursorCompatibilityProgress(payload.percent, payload.message);
+  });
 }
 
 function activateSection(section) {
@@ -2760,6 +2992,7 @@ function activateSection(section) {
     content.scrollTop = 0;
     loadGitHubAvatar();
     loadGitHubProjects();
+    loadCursorCompatibilityStatus();
     return;
   }
   if (extensionMode) {
@@ -2942,6 +3175,15 @@ $("#nodeRuntimeRefreshButton").addEventListener("click", refreshEnvironmentAndAp
 $("#refreshUsageButton").addEventListener("click", loadUsage);
 $("#checkUpdateButton").addEventListener("click", () => loadUpdateStatus({ notify: true }));
 $("#downloadUpdateButton").addEventListener("click", downloadLatestUpdate);
+$("#checkCursorCompatibilityButton").addEventListener("click", () => loadCursorCompatibilityStatus({ force: true }));
+$("#updateCursorCompatibilityButton").addEventListener("click", () => updateCursorCompatibility());
+$("#viewCursorCompatibilityButton").addEventListener("click", openCursorCompatibilityRelease);
+$("#cursorCompatAutoUpdate").addEventListener("change", (event) => {
+  saveCursorCompatibilityAutoUpdate(event.target.checked);
+  if (event.target.checked && state.cursorCompatibility?.state === "available") {
+    if (!state.cursorCompatibility.managedEngineCurrent) updateCursorCompatibility({ automatic: true });
+  }
+});
 $("#refreshProjectsButton").addEventListener("click", () => loadGitHubProjects({ force: true }));
 $("#githubProjectsGrid").addEventListener("click", (event) => {
   const button = event.target.closest("[data-project-url]");
@@ -3003,8 +3245,12 @@ $("#closeButton").addEventListener("click", () => appWindow?.close());
 
 window.addEventListener("DOMContentLoaded", async () => {
   await registerProgressListener();
+  state.cursorCompatibilityAutoUpdate = readCursorCompatibilityAutoUpdate();
+  $("#cursorCompatAutoUpdate").checked = state.cursorCompatibilityAutoUpdate;
   if (!browserPreviewSection) await waitForFirstRunConsent();
+  state.initialized = true;
   await refreshEnvironmentAndApps();
+  window.setInterval(() => loadCursorCompatibilityStatus(), CURSOR_COMPAT_CHECK_INTERVAL_MS);
   await Promise.all([loadUsage(), loadUpdateStatus({ notify: true })]);
   if (browserPreviewSection) {
     if (browserPreviewSection === "extensions" && ["mcp", "skill", "prompt", "market", "history", "transfer"].includes(requestedBrowserTab)) {

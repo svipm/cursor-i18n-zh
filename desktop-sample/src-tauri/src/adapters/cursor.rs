@@ -1,9 +1,9 @@
-use super::{
-    hidden_command, ActionRequest, AppStatus, BackupRecord, LocaleOption, NodeRuntimeStatus,
-    OperationResult, ProgressSink,
-};
 #[cfg(target_os = "macos")]
-use super::{local_app_data, resign_macos_app};
+use super::resign_macos_app;
+use super::{
+    hidden_command, local_app_data, ActionRequest, AppStatus, BackupRecord, LocaleOption,
+    NodeRuntimeStatus, OperationResult, ProgressSink,
+};
 use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine as _};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -12,10 +12,13 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc;
+use std::sync::Mutex;
 use std::thread;
 
-const ADAPTER_VERSION: &str = "0.4.4";
+const ADAPTER_VERSION: &str = "0.4.5";
 const MIN_NODE_MAJOR: u32 = 18;
+const BACKUP_ROOT_ENV: &str = "CURSOR_I18N_BACKUP_ROOT";
+pub(crate) static CURSOR_ENGINE_OPERATION_LOCK: Mutex<()> = Mutex::new(());
 
 struct BackupDetails {
     available: bool,
@@ -29,6 +32,13 @@ struct CompatibilityDetails {
     message: String,
 }
 
+#[derive(Clone)]
+pub struct CursorIdentity {
+    pub app_dir: PathBuf,
+    pub version: Option<String>,
+    pub product_commit: Option<String>,
+}
+
 const WORKBENCH_BUNDLE_MIN_SIZE: u64 = 64 * 1024;
 const CURSOR_ANCHOR_TARGETS: [&str; 4] = [
     "out/vs/workbench/workbench.glass.main.js",
@@ -39,20 +49,25 @@ const CURSOR_ANCHOR_TARGETS: [&str; 4] = [
 
 pub fn detect() -> AppStatus {
     let app_dir = cursor_app_dir();
-    let root = engine_root();
+    let cursor_identity = app_dir.as_deref().and_then(read_cursor_identity);
+    let root = engine_root_for(cursor_identity.as_ref());
     let node_runtime = node_runtime_status();
     let node = node_runtime
         .compatible
         .then(|| node_runtime.version.clone())
         .flatten();
-    let version = app_dir.as_deref().and_then(read_version);
+    let version = cursor_identity
+        .as_ref()
+        .and_then(|identity| identity.version.clone());
     let installed = app_dir.is_some();
     let compatibility = inspect_compatibility(app_dir.as_deref(), version.as_deref());
     let ready = installed && root.is_some() && node.is_some() && compatibility.compatible;
-    let backup = match (&root, &version, &node) {
-        (Some(root), Some(version), Some(_)) => inspect_backup(root, version),
-        (Some(root), Some(version), None) => {
-            let path = backup_root(root).join(version);
+    let backup = match (&root, &version, &node, &cursor_identity) {
+        (Some(root), Some(version), Some(_), Some(identity)) => {
+            inspect_backup(root, version, identity)
+        }
+        (Some(root), Some(version), None, _) => {
+            let path = operation_backup_root(root, version).join(version);
             BackupDetails {
                 available: false,
                 files: backup_file_count(&path),
@@ -72,7 +87,7 @@ pub fn detect() -> AppStatus {
         },
     };
     let localized = match (&root, &version) {
-        (Some(root), Some(version)) => backup_root(root)
+        (Some(root), Some(version)) => operation_backup_root(root, version)
             .join(version)
             .join("install-state.json")
             .is_file(),
@@ -137,6 +152,27 @@ pub fn detect() -> AppStatus {
             },
         ],
     }
+}
+
+pub fn installed_identity() -> Option<CursorIdentity> {
+    let app_dir = cursor_app_dir()?;
+    read_cursor_identity(&app_dir)
+}
+
+fn read_cursor_identity(app_dir: &Path) -> Option<CursorIdentity> {
+    let product = fs::read_to_string(app_dir.join("product.json")).ok()?;
+    let product: Value = serde_json::from_str(&product).ok()?;
+    Some(CursorIdentity {
+        app_dir: app_dir.to_path_buf(),
+        version: product
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        product_commit: product
+            .get("commit")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
 }
 
 fn inspect_compatibility(app_dir: Option<&Path>, version: Option<&str>) -> CompatibilityDetails {
@@ -205,7 +241,18 @@ pub fn run(request: &ActionRequest, sink: ProgressSink) -> Result<OperationResul
         "restore" => "restore",
         other => return Err(format!("Cursor 不支持操作: {other}")),
     };
-    let root = engine_root().ok_or_else(|| "未找到 cursor-i18n-zh 引擎目录".to_string())?;
+    let _operation_guard = CURSOR_ENGINE_OPERATION_LOCK
+        .try_lock()
+        .map_err(|_| "已有 Cursor 汉化或引擎更新任务正在执行, 请稍后重试".to_string())?;
+    let identity = installed_identity().ok_or_else(|| "未找到 Cursor 安装目录".to_string())?;
+    let version = identity
+        .version
+        .as_deref()
+        .filter(|value| is_version_directory(value))
+        .ok_or_else(|| "无法读取可识别的 Cursor 版本".to_string())?;
+    let root = engine_root_for(Some(&identity))
+        .ok_or_else(|| "未找到 cursor-i18n-zh 引擎目录".to_string())?;
+    let mut backup_root = operation_backup_root(&root, version);
     let node_executable =
         node_executable_path_buf().ok_or_else(|| "未找到 Node.js 18 或更高版本".to_string())?;
     let node = node_version_from_executable(&node_executable)
@@ -213,42 +260,48 @@ pub fn run(request: &ActionRequest, sink: ProgressSink) -> Result<OperationResul
         .map(|(version, _)| version)
         .ok_or_else(|| "未找到 Node.js 18 或更高版本".to_string())?;
     if request.action == "restore" {
-        let current_version = cursor_app_dir()
-            .as_deref()
-            .and_then(read_version)
-            .ok_or_else(|| "无法读取当前 Cursor 版本, 已停止恢复".to_string())?;
         if let Some(selected_version) = request
             .backup_version
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
         {
-            if selected_version != current_version {
+            if selected_version != version {
                 return Err(format!(
-                    "备份版本 {selected_version} 与当前 Cursor {current_version} 不匹配, 已拒绝恢复"
+                    "备份版本 {selected_version} 与当前 Cursor {version} 不匹配, 已拒绝恢复"
                 ));
             }
         }
     }
     sink.emit(8, "INFO", format!("Cursor 引擎已就绪, Node.js {node}."));
 
-    if request.action == "install" {
-        sink.emit(12, "INFO", "正在执行安装前备份完整性门禁.");
-        require_install_backup(&root, &request.locale)?;
-        sink.emit(16, "INFO", "当前版本备份已通过完整性门禁.");
+    if matches!(request.action.as_str(), "install" | "restore") {
+        if request.action == "install" {
+            sink.emit(12, "INFO", "正在执行安装前备份完整性门禁.");
+        }
+        backup_root = find_valid_backup_root(&root, &backup_root, version, &request.locale, &identity).map_err(|error| {
+            let action = if request.action == "install" { "安装" } else { "恢复" };
+            format!("{action}已停止: 当前 Cursor 版本的备份未通过完整校验. 请先创建并校验备份. 详情: {error}")
+        })?;
+        if request.action == "install" {
+            sink.emit(16, "INFO", "当前版本备份已通过完整性门禁.");
+        }
     }
 
-    let cli = root.join("src").join("cli.js");
-    let mut child = hidden_command(&node_executable.to_string_lossy())
-        .arg(cli)
-        .arg(command)
-        .args(["--locale", &request.locale])
-        .env("CURSOR_I18N_BACKUP_ROOT", backup_root(&root))
-        .current_dir(&root)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("无法启动 Cursor 汉化引擎: {error}"))?;
+    ensure_cursor_identity(&identity)?;
+
+    let mut child = cursor_cli_command(
+        &node_executable,
+        &root,
+        &backup_root,
+        &identity,
+        command,
+        &request.locale,
+    )
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .map_err(|error| format!("无法启动 Cursor 汉化引擎: {error}"))?;
 
     let (sender, receiver) = mpsc::channel::<(&'static str, String)>();
     if let Some(stdout) = child.stdout.take() {
@@ -290,10 +343,10 @@ pub fn run(request: &ActionRequest, sink: ProgressSink) -> Result<OperationResul
         ));
     }
 
+    ensure_cursor_identity(&identity)?;
+
     if matches!(request.action.as_str(), "install" | "restore") {
-        if let Some(app_dir) = cursor_app_dir() {
-            finalize_platform_install(&app_dir)?;
-        }
+        finalize_platform_install(&identity.app_dir)?;
     }
 
     sink.emit(100, "DONE", "Cursor 操作已完成.");
@@ -303,19 +356,8 @@ pub fn run(request: &ActionRequest, sink: ProgressSink) -> Result<OperationResul
         "install" => "Cursor 汉化完成",
         _ => "Cursor 已恢复原版",
     };
-    let backup_path = if matches!(request.action.as_str(), "backup" | "install") {
-        cursor_app_dir()
-            .as_deref()
-            .and_then(read_version)
-            .map(|version| {
-                backup_root(&root)
-                    .join(version)
-                    .to_string_lossy()
-                    .into_owned()
-            })
-    } else {
-        None
-    };
+    let backup_path = matches!(request.action.as_str(), "backup" | "install")
+        .then(|| backup_root.join(version).to_string_lossy().into_owned());
     Ok(OperationResult {
         app_id: "cursor".to_string(),
         action: request.action.clone(),
@@ -328,18 +370,55 @@ pub fn run(request: &ActionRequest, sink: ProgressSink) -> Result<OperationResul
 }
 
 pub fn list_backups() -> Vec<BackupRecord> {
-    let Some(root) = engine_root() else {
-        return Vec::new();
-    };
-    let backup_root = backup_root(&root);
-    let current_version = cursor_app_dir().as_deref().and_then(read_version);
-    let Ok(entries) = fs::read_dir(&backup_root) else {
-        return Vec::new();
-    };
-    let mut records = entries
-        .filter_map(Result::ok)
+    let identity = installed_identity();
+    let current_root = identity
+        .as_ref()
+        .and_then(|identity| engine_root_for(Some(identity)));
+    let mut roots = vec![
+        local_app_data().join("backups/cursor"),
+        backup_root(&local_app_data().join(ENGINE_NAME)),
+    ];
+    if let Some(root) = current_root {
+        let bundled = root.join("backup");
+        if !roots.iter().any(|known| paths_equal(known, &bundled)) {
+            roots.push(bundled);
+        }
+    }
+    let mut engine_candidates = cursor_app_candidates();
+    engine_candidates.push(local_app_data().join("cursor-i18n-zh"));
+    engine_candidates.push(local_app_data());
+    engine_candidates.extend(std::env::var_os("CURSOR_I18N_ROOT").map(PathBuf::from));
+    if let Ok(executable) = std::env::current_exe() {
+        engine_candidates.extend(executable.ancestors().map(Path::to_path_buf));
+    }
+    for engine in engine_candidates
+        .into_iter()
+        .filter(|path| is_engine_root(path))
+    {
+        for candidate in [engine.clone(), engine.join("backup")] {
+            if !roots.iter().any(|known| paths_equal(known, &candidate)) {
+                roots.push(candidate);
+            }
+        }
+    }
+    if let Some(override_root) = std::env::var_os(BACKUP_ROOT_ENV).map(PathBuf::from) {
+        roots.insert(0, override_root);
+    }
+    let current_version = identity
+        .as_ref()
+        .and_then(|identity| identity.version.clone());
+    let mut seen = std::collections::HashSet::new();
+    let mut records = roots
+        .into_iter()
+        .filter_map(|root| fs::read_dir(root).ok())
+        .flat_map(|entries| entries.filter_map(Result::ok))
         .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
-        .map(|entry| cursor_backup_record(&entry.path(), current_version.as_deref()))
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| seen.insert(name.to_string_lossy().to_lowercase()))
+        })
+        .map(|path| cursor_backup_record(&path, current_version.as_deref()))
         .collect::<Vec<_>>();
     records.sort_by(|left, right| right.version.cmp(&left.version));
     records
@@ -456,36 +535,48 @@ fn sha256_file_base64(path: &Path) -> Result<String, String> {
     Ok(STANDARD_NO_PAD.encode(hash.finalize()))
 }
 
-fn inspect_backup(root: &Path, version: &str) -> BackupDetails {
-    let path = backup_root(root).join(version);
-    let display_path = Some(path.to_string_lossy().into_owned());
-    let files = backup_file_count(&path);
-    if !path.is_dir() {
+fn inspect_backup(root: &Path, version: &str, identity: &CursorIdentity) -> BackupDetails {
+    let preferred = operation_backup_root(root, version);
+    let mut found_path = None;
+    let mut first_error = None;
+    for candidate in backup_root_candidates(root, &preferred) {
+        let path = candidate.join(version);
+        if !path.is_dir() {
+            continue;
+        }
+        found_path.get_or_insert_with(|| path.clone());
+        match run_backup_check(root, &candidate, "zh-cn", identity) {
+            Ok(message) => {
+                let files = backup_file_count(&path);
+                return BackupDetails {
+                    available: true,
+                    path: Some(path.to_string_lossy().into_owned()),
+                    files,
+                    message: if message.is_empty() {
+                        "备份身份, 版本, commit, 文件大小和 SHA256 校验通过".to_string()
+                    } else {
+                        message
+                    },
+                };
+            }
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    let Some(path) = found_path else {
         return BackupDetails {
             available: false,
-            path: display_path,
+            path: Some(preferred.join(version).to_string_lossy().into_owned()),
             files: 0,
             message: "未创建当前 Cursor 版本的原始备份".to_string(),
         };
-    }
-
-    match run_cli_quiet(root, "backup-check", "zh-cn") {
-        Ok(message) => BackupDetails {
-            available: true,
-            path: display_path,
-            files,
-            message: if message.is_empty() {
-                "备份身份, 版本, commit, 文件大小和 SHA256 校验通过".to_string()
-            } else {
-                message
-            },
-        },
-        Err(error) => BackupDetails {
-            available: false,
-            path: display_path,
-            files,
-            message: format!("备份校验失败: {error}"),
-        },
+    };
+    BackupDetails {
+        available: false,
+        files: backup_file_count(&path),
+        path: Some(path.to_string_lossy().into_owned()),
+        message: format!("备份校验失败: {}", first_error.unwrap_or_default()),
     }
 }
 
@@ -501,25 +592,25 @@ fn backup_file_count(path: &Path) -> usize {
         .unwrap_or(0)
 }
 
-fn require_install_backup(root: &Path, locale: &str) -> Result<(), String> {
-    run_cli_quiet(root, "backup-check", locale)
-        .map(|_| ())
-        .map_err(|error| {
-            format!(
-                "安装已停止: 当前 Cursor 版本的备份未通过完整校验. 请先前往备份选项卡创建并校验备份. 详情: {error}"
-            )
-        })
-}
-
-fn run_cli_quiet(root: &Path, command: &str, locale: &str) -> Result<String, String> {
-    let output = hidden_command("node")
-        .arg(root.join("src").join("cli.js"))
-        .arg(command)
-        .args(["--locale", locale])
-        .env("CURSOR_I18N_BACKUP_ROOT", backup_root(root))
-        .current_dir(root)
-        .output()
-        .map_err(|error| format!("无法启动 Cursor 汉化引擎: {error}"))?;
+fn run_backup_check(
+    root: &Path,
+    backup_root: &Path,
+    locale: &str,
+    identity: &CursorIdentity,
+) -> Result<String, String> {
+    let node_executable =
+        node_executable_path_buf().ok_or_else(|| "未找到 Node.js 18 或更高版本".to_string())?;
+    let output = cursor_cli_command(
+        &node_executable,
+        root,
+        backup_root,
+        identity,
+        "backup-check",
+        locale,
+    )
+    .current_dir(root)
+    .output()
+    .map_err(|error| format!("无法启动 Cursor 汉化引擎: {error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let detail = stdout
@@ -544,9 +635,21 @@ fn run_cli_quiet(root: &Path, command: &str, locale: &str) -> Result<String, Str
 }
 
 pub fn engine_root() -> Option<PathBuf> {
+    engine_root_for(installed_identity().as_ref())
+}
+
+pub fn engine_root_for(identity: Option<&CursorIdentity>) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("CURSOR_I18N_ROOT").map(PathBuf::from) {
         if is_engine_root(&path) {
             return Some(path);
+        }
+    }
+
+    if let Some(identity) = identity {
+        if let Some(engine) = crate::cursor_compat::managed_engine(identity) {
+            if is_engine_root(&engine.path) {
+                return Some(engine.path);
+            }
         }
     }
 
@@ -572,15 +675,151 @@ pub fn engine_root() -> Option<PathBuf> {
 }
 
 fn backup_root(engine_root: &Path) -> PathBuf {
-    if let Some(path) = std::env::var_os("CURSOR_I18N_BACKUP_ROOT").map(PathBuf::from) {
+    if let Some(path) = std::env::var_os(BACKUP_ROOT_ENV).map(PathBuf::from) {
         return path;
     }
+    #[cfg(target_os = "windows")]
+    {
+        engine_root.join("backup")
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = engine_root;
     #[cfg(target_os = "macos")]
     {
-        return local_app_data().join("backups/cursor");
+        local_app_data().join("backups/cursor")
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     engine_root.join("backup")
+}
+
+pub fn cursor_cli_command(
+    node_executable: &Path,
+    root: &Path,
+    backup_root: &Path,
+    identity: &CursorIdentity,
+    operation: &str,
+    locale: &str,
+) -> std::process::Command {
+    let mut command = hidden_command(&node_executable.to_string_lossy());
+    command
+        .arg(root.join("src").join("cli.js"))
+        .arg(operation)
+        .args(["--locale", locale])
+        .env(BACKUP_ROOT_ENV, backup_root)
+        .env("CURSOR_APP_DIR", &identity.app_dir)
+        .env(
+            "CURSOR_I18N_EXPECTED_VERSION",
+            identity.version.as_deref().unwrap_or_default(),
+        )
+        .env(
+            "CURSOR_I18N_EXPECTED_COMMIT",
+            identity.product_commit.as_deref().unwrap_or_default(),
+        )
+        .env("CURSOR_I18N_PREFER_EMBEDDED_LANGUAGE_PACK", "1")
+        .current_dir(root);
+    command
+}
+
+fn operation_backup_root(engine_root: &Path, version: &str) -> PathBuf {
+    let preferred = backup_root(engine_root);
+    backup_root_candidates(engine_root, &preferred)
+        .into_iter()
+        .find(|candidate| candidate.join(version).is_dir())
+        .unwrap_or(preferred)
+}
+
+fn backup_root_candidates(engine_root: &Path, preferred: &Path) -> Vec<PathBuf> {
+    let mut candidates = vec![preferred.to_path_buf()];
+    candidates.extend(legacy_backup_roots(engine_root));
+    candidates.push(local_app_data().join("backups/cursor"));
+    candidates.push(backup_root(engine_root));
+    let mut seen = std::collections::HashSet::new();
+    candidates
+        .into_iter()
+        .filter(|candidate| seen.insert(candidate.to_string_lossy().to_lowercase()))
+        .collect()
+}
+
+fn find_valid_backup_root(
+    engine_root: &Path,
+    preferred: &Path,
+    version: &str,
+    locale: &str,
+    identity: &CursorIdentity,
+) -> Result<PathBuf, String> {
+    let mut first_error = None;
+    let mut found = false;
+    for candidate in backup_root_candidates(engine_root, preferred) {
+        if !candidate.join(version).is_dir() {
+            continue;
+        }
+        found = true;
+        match run_backup_check(engine_root, &candidate, locale, identity) {
+            Ok(_) => return Ok(candidate),
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    if !found {
+        return run_backup_check(engine_root, preferred, locale, identity)
+            .map(|_| preferred.to_path_buf());
+    }
+    Err(first_error.unwrap_or_else(|| "未找到完整的 Cursor 版本备份".to_string()))
+}
+
+fn legacy_backup_roots(engine_root: &Path) -> Vec<PathBuf> {
+    let mut engines = vec![engine_root.to_path_buf()];
+    if let Some(engine) = engine_root
+        .ancestors()
+        .skip(1)
+        .find(|path| is_engine_root(path))
+    {
+        engines.push(engine.to_path_buf());
+    }
+    engines.push(local_app_data().join("cursor-i18n-zh"));
+    engines.extend(std::env::var_os("CURSOR_I18N_ROOT").map(PathBuf::from));
+    engines.extend(cursor_app_candidates());
+    if let Ok(executable) = std::env::current_exe() {
+        engines.extend(executable.ancestors().map(Path::to_path_buf));
+    }
+    let mut roots = Vec::new();
+    for engine in engines.into_iter().filter(|path| is_engine_root(path)) {
+        for root in [engine.clone(), engine.join("backup")] {
+            if !roots.iter().any(|known| paths_equal(known, &root)) {
+                roots.push(root);
+            }
+        }
+    }
+    roots
+}
+
+fn ensure_cursor_identity(expected: &CursorIdentity) -> Result<(), String> {
+    let current =
+        installed_identity().ok_or_else(|| "操作期间未找到 Cursor 安装目录".to_string())?;
+    if current.app_dir != expected.app_dir
+        || current.version != expected.version
+        || current.product_commit != expected.product_commit
+    {
+        return Err("Cursor 在汉化操作期间改变了安装目录或构建版本, 请重新运行操作".to_string());
+    }
+    Ok(())
+}
+
+fn paths_equal(left: &Path, right: &Path) -> bool {
+    left.to_string_lossy()
+        .eq_ignore_ascii_case(&right.to_string_lossy())
+}
+
+fn is_version_directory(value: &str) -> bool {
+    let parts = value.split('.').collect::<Vec<_>>();
+    parts.len() == 3
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|byte| byte.is_ascii_digit())
+                && (part == &"0" || !part.starts_with('0'))
+                && part.parse::<u64>().is_ok()
+        })
 }
 
 pub fn node_runtime_status() -> NodeRuntimeStatus {
@@ -717,6 +956,10 @@ fn is_engine_root(path: &Path) -> bool {
         && path.join("package.json").is_file()
 }
 
+pub fn has_explicit_engine_root() -> bool {
+    std::env::var_os("CURSOR_I18N_ROOT").is_some()
+}
+
 fn cursor_app_dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("CURSOR_APP_DIR").map(PathBuf::from) {
         if is_cursor_app_dir(&path) {
@@ -823,6 +1066,47 @@ mod tests {
                 .as_nanos(),
             SANDBOX_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ))
+    }
+
+    #[test]
+    fn reads_cursor_product_version_and_commit_for_compatibility_updates() {
+        let app_dir = sandbox();
+        fs::write(
+            app_dir.join("product.json"),
+            r#"{"version":"3.32.10","commit":"0123456789012345678901234567890123456789"}"#,
+        )
+        .unwrap();
+
+        let identity = read_cursor_identity(&app_dir).unwrap();
+        assert_eq!(identity.version.as_deref(), Some("3.32.10"));
+        assert_eq!(
+            identity.product_commit.as_deref(),
+            Some("0123456789012345678901234567890123456789")
+        );
+    }
+
+    #[test]
+    fn managed_engine_still_prefers_existing_legacy_backup() {
+        let root = sandbox();
+        let legacy = root.join("legacy-engine");
+        let managed = legacy.join("engines/3.32.10-commit/sha");
+        fs::create_dir_all(managed.join("src")).unwrap();
+        fs::create_dir_all(managed.join("dict")).unwrap();
+        fs::write(managed.join("src/cli.js"), "").unwrap();
+        fs::write(managed.join("dict/nls.json"), "{}").unwrap();
+        fs::write(managed.join("package.json"), "{}").unwrap();
+        fs::create_dir_all(legacy.join("src")).unwrap();
+        fs::create_dir_all(legacy.join("dict")).unwrap();
+        fs::write(legacy.join("src/cli.js"), "").unwrap();
+        fs::write(legacy.join("dict/nls.json"), "{}").unwrap();
+        fs::write(legacy.join("package.json"), "{}").unwrap();
+        fs::create_dir_all(legacy.join("backup/3.32.10")).unwrap();
+
+        assert_eq!(
+            operation_backup_root(&managed, "3.32.10"),
+            legacy.join("backup")
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     fn write_backup(path: &Path, version: &str) {
