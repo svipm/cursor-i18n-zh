@@ -18,7 +18,7 @@ const ASSET: &str = "cursor-i18n-zh-windows.zip";
 const MANIFEST: &str = "cursor-compat.json";
 const MAX_ASSET_SIZE: u64 = 32 * 1024 * 1024;
 const MAX_METADATA_SIZE: usize = 64 * 1024;
-const ENGINE_NAME: &str = "cursor-i18n-zh";
+pub(crate) const ENGINE_NAME: &str = "cursor-i18n-zh";
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Serialize)]

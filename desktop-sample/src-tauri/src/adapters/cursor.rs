@@ -4,6 +4,7 @@ use super::{
     hidden_command, local_app_data, ActionRequest, AppStatus, BackupRecord, LocaleOption,
     NodeRuntimeStatus, OperationResult, ProgressSink,
 };
+use crate::cursor_compat::ENGINE_NAME;
 use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine as _};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -783,7 +784,7 @@ fn legacy_backup_roots(engine_root: &Path) -> Vec<PathBuf> {
     if let Ok(executable) = std::env::current_exe() {
         engines.extend(executable.ancestors().map(Path::to_path_buf));
     }
-    let mut roots = Vec::new();
+    let mut roots: Vec<PathBuf> = Vec::new();
     for engine in engines.into_iter().filter(|path| is_engine_root(path)) {
         for root in [engine.clone(), engine.join("backup")] {
             if !roots.iter().any(|known| paths_equal(known, &root)) {
