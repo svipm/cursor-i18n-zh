@@ -190,7 +190,7 @@ Cursor 适配流程:
 
 GitHub 自动兼容流程:
 
-1. `cursor-compat.yml` 每 6 小时读取 Cursor 官方稳定版下载接口.
+1. `cursor-compat.yml` 每周一 03:23 UTC 读取 Cursor 官方稳定版下载接口.
 2. 检测到 version 或 commit 变化后, 在隔离的 Windows Runner 临时目录中使用 Inno Setup 静默参数安装官方包. 安装阶段通过目标 version 和 commit 轮询完成状态, 限制 15 分钟并清理安装器进程树; 失败时保留安装日志证据, 不会因隐藏界面或派生进程长期阻塞.
 3. 校验安装包 Authenticode 签名, 实际安装版本和官方 commit, 然后执行完整 Node.js 测试及简繁双语言补丁预检.
    下载 API commit 与已签名安装包的 `product.json` commit 会分别记录. 两者不一致时以安装包实际身份执行补丁验证, 仍以 API commit 判断后续发行版变化.
@@ -198,7 +198,7 @@ GitHub 自动兼容流程:
 5. 自动从 MIT 授权的 Microsoft `vscode-loc` 仓库读取简繁中文 NLS 译文快照, 校验 JSON、来源版本和 SHA256, 纳入汉化核心再执行双语门禁.
 6. 全部通过后, 验证 Windows 引擎 ZIP、manifest 和 SHA256 清单, 发布到按 Cursor 版本及 product commit 命名的独立 `cursor-compat-v<版本>-<product commit>` 预发布版. 已发布包会校验并复用, 工作台自身正式版本使用独立 Release 通道.
 
-7. 发布成功后将验证基线写回 GitHub 默认分支. 仓库公开, GitHub 会在连续 60 天没有仓库活动后停用定时工作流, 因此工作流也包含每日执行的低频活跃维护检查.
+7. 发布成功后将验证基线写回 GitHub 默认分支. 仓库公开, GitHub 会在连续 60 天没有仓库活动后停用定时工作流, 因此工作流会在连续 30 天没有活动时自动执行一次低频保活提交.
 
 8. Windows 桌面工作台按本机 `product.json` 中的 version 和 commit 查找对应兼容包, 校验 Release 身份、清单和 ZIP SHA256, 再将引擎写入工作台管理目录. 首次同意软件声明后, 自动检查并下载与当前 Cursor 构建完全匹配的已验证引擎, 用户可在软件中心关闭自动更新. 自动更新仅准备汉化引擎, 不会自行执行 Cursor 汉化或修改 Cursor 安装文件.
 
