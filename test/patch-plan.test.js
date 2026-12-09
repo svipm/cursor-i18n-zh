@@ -6,12 +6,12 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { buildPatchPlan } = require('../src/cli');
-const { commitFiles } = require('../src/transaction');
+const { buildPatchPlan, commitPatchPlan } = require('../src/cli');
 const { sha256b64 } = require('../src/util');
 
 test('builds and commits a complete patch plan without mutating live files early', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cursor-i18n-plan-'));
+  const previousAppDir = process.env.CURSOR_APP_DIR;
   try {
     const appDir = path.join(root, 'app');
     const targetRel = 'out/main.js';
@@ -41,13 +41,30 @@ test('builds and commits a complete patch plan without mutating live files early
     const plan = buildPatchPlan(ctx);
     assert.equal(fs.readFileSync(target, 'utf8'), original);
     assert.equal(plan.report.files[targetRel], 1);
+    assert.deepEqual(plan.report.accountUsageFailures, [{
+      file: targetRel,
+      reason: 'react-account-anchor-missing',
+      signals: {
+        legacyAccount: false,
+        legacyPlanUsage: false,
+        reactAccountDescription: false,
+        reactAccountList: false,
+        accountFunctions: [],
+        tokenContexts: {},
+        reactPlanUsageLog: false,
+        reactPlanUsageTitle: false,
+      },
+    }]);
 
-    commitFiles(plan.entries);
+    process.env.CURSOR_APP_DIR = appDir;
+    commitPatchPlan(ctx, plan);
     const patched = fs.readFileSync(target, 'utf8');
     const product = JSON.parse(fs.readFileSync(productPath, 'utf8'));
     assert.match(patched, /打开浏览器/);
     assert.equal(product.checksums['main.js'], sha256b64(Buffer.from(patched)));
   } finally {
+    if (previousAppDir === undefined) delete process.env.CURSOR_APP_DIR;
+    else process.env.CURSOR_APP_DIR = previousAppDir;
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -113,7 +130,9 @@ test('reports official language pack placeholder skips in the patch report', () 
     assert.deepEqual(plan.report.files['out/nls.messages.json'], {
       languagePack: 1,
       languagePackPlaceholderSkipped: 1,
+      languagePackSource: 'installed',
       cursorDict: 0,
+      cursorDictSkipped: 0,
     });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

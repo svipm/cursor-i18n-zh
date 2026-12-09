@@ -6,15 +6,28 @@ const path = require('path');
 const { NLS_KEYS, NLS_MESSAGES } = require('./config');
 const { readJson } = require('./util');
 
+const LANGUAGE_PACK_MAIN = path.join('translations', 'main.i18n.json');
+const EMBEDDED_LANGUAGE_PACK_LOCALES = new Map([
+  ['ms-ceintl.vscode-language-pack-zh-hans', 'zh-cn'],
+  ['ms-ceintl.vscode-language-pack-zh-hant', 'zh-tw'],
+]);
+const UNSAFE_NLS_KEY_PARTS = new Set(['__proto__', 'prototype', 'constructor']);
+
 // nls.keys.json 是 [模块, [key...]] 数组, 按顺序展开后与 nls.messages.json 一一对应.
 // 同一模块内 key 可能重复出现 (对应多个消息), 因此索引值是数组.
 function buildIndex(appDir, options = {}) {
   const keys = readJson(options.keysPath || path.join(appDir, NLS_KEYS));
+  if (!Array.isArray(keys)) throw new Error('nls.keys.json 必须是模块和 key 数组');
   const index = new Map(); // '模块#key' -> [下标...]
   const order = [];
   let i = 0;
-  for (const [mod, ks] of keys) {
+  for (const entry of keys) {
+    if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || !Array.isArray(entry[1])) {
+      throw new Error('nls.keys.json 包含无效的模块或 key 数组');
+    }
+    const [mod, ks] = entry;
     for (const k of ks) {
+      if (typeof k !== 'string') throw new Error(`nls.keys.json 模块 ${mod} 包含非字符串 key`);
       const id = `${mod}#${k}`;
       if (!index.has(id)) index.set(id, []);
       index.get(id).push(i++);
@@ -96,7 +109,7 @@ function findLanguagePack(languagePackId, options = {}) {
       version: name.slice(prefix.length + 1),
       full: path.join(extRoot, name),
     }))
-    .filter(({ full }) => fs.existsSync(path.join(full, 'translations', 'main.i18n.json')))
+    .filter(({ full }) => fs.existsSync(path.join(full, LANGUAGE_PACK_MAIN)))
     .sort((a, b) => compareSemver(b.version, a.version) || a.name.localeCompare(b.name));
   if (dirs.length) return dirs[0].full;
   return null;
@@ -119,7 +132,7 @@ function waitForLanguagePackRemoval(languagePackId, options = {}) {
 
 function loadLanguagePackMain(langPackDir) {
   if (!langPackDir) return null;
-  const mainPath = path.join(langPackDir, 'translations', 'main.i18n.json');
+  const mainPath = path.join(langPackDir, LANGUAGE_PACK_MAIN);
   if (!fs.existsSync(mainPath)) return null;
   const data = readJson(mainPath);
   return data.contents || null;
@@ -184,6 +197,7 @@ function applyLanguagePack(messages, order, contents, converter = null, options 
   for (let i = 0; i < order.length; i++) {
     const [mod, key] = order[i];
     if (skipIds.has(`${mod}#${key}`)) continue;
+    if (!Object.prototype.hasOwnProperty.call(contents, mod)) continue;
     const block = contents[mod];
     if (!block || !Object.prototype.hasOwnProperty.call(block, key)) continue;
     const zh = block[key];
@@ -202,11 +216,35 @@ function applyLanguagePack(messages, order, contents, converter = null, options 
 
 function resolveLanguagePack(profile = {}, options = {}) {
   const ids = [profile.languagePackId, ...(profile.languagePackFallbackIds || [])].filter(Boolean);
-  for (const id of ids) {
-    const dir = findLanguagePack(id, options);
-    if (dir) return { dir, id, fallback: id !== profile.languagePackId };
+  const packRoot = options.embeddedLanguagePackRoot || path.join(__dirname, '..', 'language-packs');
+  const preferEmbedded = process.env.CURSOR_I18N_PREFER_EMBEDDED_LANGUAGE_PACK === '1';
+  const sources = preferEmbedded ? ['embedded', 'installed'] : ['installed', 'embedded'];
+
+  for (const source of sources) {
+    for (const id of ids) {
+      let dir;
+      if (source === 'installed') {
+        dir = findLanguagePack(id, options);
+      } else {
+        const locale = EMBEDDED_LANGUAGE_PACK_LOCALES.get(id);
+        if (!locale) continue;
+        dir = path.join(packRoot, locale);
+        if (!fs.existsSync(path.join(dir, LANGUAGE_PACK_MAIN))) continue;
+      }
+      if (dir) return { dir, id, fallback: id !== profile.languagePackId, source };
+    }
   }
-  return { dir: null, id: ids[0] || null, fallback: false };
+
+  return { dir: null, id: ids[0] || null, fallback: false, source: null };
+}
+
+function isSafeNlsDictionaryKey(id) {
+  const separator = id.indexOf('#');
+  if (separator <= 0 || separator === id.length - 1) return false;
+  const module = id.slice(0, separator);
+  const key = id.slice(separator + 1);
+  return !UNSAFE_NLS_KEY_PARTS.has(key)
+    && !module.split('/').some((part) => UNSAFE_NLS_KEY_PARTS.has(part));
 }
 
 // 纯生成 NLS 补丁结果, 不写入磁盘. srcPath 可传入消息文件路径或消息数组;
@@ -225,16 +263,30 @@ function buildPatchedNls(appDir, srcPath, nlsDict = {}, options = {}) {
   }
   const ambiguous = findAmbiguousNlsKeys(index, messages);
   const ambiguousIds = new Set(ambiguous.map(({ id }) => id));
-  assertUnambiguousNlsKeys(index, messages, Object.keys(nlsDict || {}));
-  const sourceMessages = messages.slice();
+  const skipIncompatible = options.skipIncompatibleDictionaryEntries === true;
+  const dictionaryEntries = Object.entries(nlsDict || {});
+  const dictionarySkipped = [];
+  if (!skipIncompatible) {
+    assertUnambiguousNlsKeys(index, messages, dictionaryEntries.map(([key]) => key));
+  }
+  const dictionaryReplacements = [];
   const unknown = [];
+  const placeholderIssues = [];
   // 词典是跨版本超集, 旧 Cursor 版本遗留的 key 属于预期情况. 只把"模块还在但 key
   // 没了"当作值得逐条提示的信号; 整个模块都不存在的计入旧版本残留统计, 不逐条刷屏.
-  const knownModules = new Set();
-  for (const id of index.keys()) knownModules.add(id.slice(0, id.indexOf('#')));
+  const knownModules = new Set(order.map(([mod]) => mod));
   let staleModuleKeys = 0;
-  let count = 0;
-  for (const [key, zh] of Object.entries(nlsDict || {})) {
+  for (const [key, zh] of dictionaryEntries) {
+    if (!isSafeNlsDictionaryKey(key)) {
+      const message = `NLS 词典 key 不安全或格式无效: ${key}`;
+      if (!skipIncompatible) throw new Error(message);
+      dictionarySkipped.push({ key, reason: 'unsafe-key', message });
+      continue;
+    }
+    if (ambiguousIds.has(key)) {
+      dictionarySkipped.push({ key, reason: 'ambiguous-key', message: `${key} 对应多个不同原文` });
+      continue;
+    }
     const idxs = index.get(key);
     if (!idxs) {
       if (!knownModules.has(key.slice(0, key.indexOf('#')))) staleModuleKeys++;
@@ -242,7 +294,21 @@ function buildPatchedNls(appDir, srcPath, nlsDict = {}, options = {}) {
       continue;
     }
     if (typeof zh !== 'string' || !zh) continue;
-    for (const i of idxs) validateNlsPlaceholders(sourceMessages[i], zh, key);
+    // 通过歧义检查的重复 key 对应相同原文, 只需验证一次。
+    try {
+      validateNlsPlaceholders(messages[idxs[0]], zh, key);
+    } catch (error) {
+      if (skipIncompatible) {
+        dictionarySkipped.push({ key, reason: 'placeholder-mismatch', message: error.message });
+      } else {
+        placeholderIssues.push(error.message);
+      }
+      continue;
+    }
+    dictionaryReplacements.push([idxs, zh]);
+  }
+  if (placeholderIssues.length) {
+    throw new Error(`NLS 占位符不一致:\n- ${placeholderIssues.join('\n- ')}`);
   }
   const langPack = resolveLanguagePack(profile, options);
   const langPackStats = {};
@@ -253,11 +319,10 @@ function buildPatchedNls(appDir, srcPath, nlsDict = {}, options = {}) {
     langPack.fallback ? converter : null,
     { skipIds: ambiguousIds, stats: langPackStats },
   );
-  for (const [key, zh] of Object.entries(nlsDict || {})) {
-    const idxs = index.get(key);
-    if (!idxs) continue;
-    if (typeof zh !== 'string' || !zh) continue;
-    for (const i of idxs) { messages[i] = zh; count++; }
+  let count = 0;
+  for (const [idxs, zh] of dictionaryReplacements) {
+    for (const i of idxs) messages[i] = zh;
+    count += idxs.length;
   }
   return {
     text: JSON.stringify(messages),
@@ -269,7 +334,9 @@ function buildPatchedNls(appDir, srcPath, nlsDict = {}, options = {}) {
     langPackPlaceholderSkipped: langPackStats.placeholderSkipped || 0,
     langPackDir: langPack.dir,
     langPackId: langPack.id,
+    langPackSource: langPack.source,
     usedFallbackLanguagePack: langPack.fallback,
+    dictionarySkipped,
     ambiguousSkipped: ambiguous.map(({ id, indexes }) => ({ id, indexes })),
   };
 }

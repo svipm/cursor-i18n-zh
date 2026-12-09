@@ -20,7 +20,7 @@
   "vs/workbench/contrib/composer/electron-sandbox/webviewBrowserManager#browserContextMenu.openMediaNewTab": "在新标签页中打开媒体",
   "vs/workbench/contrib/composer/electron-sandbox/webviewBrowserManager#browserContextMenu.copyMediaAddress": "复制媒体地址",
   "vs/workbench/contrib/composer/electron-sandbox/webviewBrowserManager#passkeyRequestStalled": "此安全密钥/通行密钥请求在 Cursor 浏览器中耗时超出预期。",
-  "vs/workbench/contrib/composer/electron-sandbox/webviewBrowserManager#passkeyHybridUnsupported": "此登录需要通过二维码从手机或平板使用通行密钥，而 Cursor 浏览器无法显示该二维码。请在常规浏览器中打开此页面以继续。",
+  "vs/workbench/contrib/composer/electron-sandbox/webviewBrowserManager#passkeyHybridUnsupported": "此登录需要通过二维码从手机或平板使用通行密钥，而 Cursor 浏览器无法显示该二维码。请在常规浏览器中打开此页面以继续（{0}）。",
 
   "vs/workbench/contrib/composer/browser/browserEditor.contribution#closeBrowserTab.message": "关闭浏览器标签页",
   "vs/workbench/contrib/composer/browser/browserEditor.contribution#closeBrowserTab.detail": "此浏览器由智能体创建。关闭它可能影响正在运行的聊天。",
@@ -93,7 +93,7 @@
   "vs/workbench/contrib/cursorOrigin/browser/cursorOrigin.contribution#cursorOrigin.copyCodeLinkLineNumber.menu": "复制 cursor.com 链接",
 
   "vs/workbench/contrib/remote/electron-sandbox/remote.cursor.contribution#wslMntWorkspaceWarning.message": "不建议打开 /mnt 下的 WSL 工作区",
-  "vs/workbench/contrib/remote/electron-sandbox/remote.cursor.contribution#wslMntWorkspaceWarning.detail": "你打开的文件夹解析为 '{0}'，这是挂载的 Windows 文件系统，可能比 Linux 文件系统慢得多，部分功能也可能无法正常工作。为获得最佳效果，请将项目移动到 WSL 主目录 (例如 ~/projects)，或直接在 Cursor 中打开对应的 Windows 目录。",
+  "vs/workbench/contrib/remote/electron-sandbox/remote.cursor.contribution#wslMntWorkspaceWarning.detail": "你打开的文件夹解析为 '{0}'，这是挂载的 Windows 文件系统，可能比 Linux 文件系统慢得多，部分功能也可能无法正常工作。为获得最佳效果，请将项目移动到 WSL 主目录 (例如 ~/projects)，或直接在 Cursor 中打开对应的 Windows 目录。路径: {1}",
   "vs/workbench/contrib/remote/electron-sandbox/remote.cursor.contribution#wslMntWorkspaceWarning.checkbox": "不再显示此警告",
   "vs/workbench/contrib/remote/electron-sandbox/remote.cursor.contribution#wslMntWorkspaceWarning.ok": "确定(&&O)",
   "vs/workbench/contrib/remote/electron-sandbox/remote.cursor.contribution#windowsWslPathWarning.message": "不建议在未安装 WSL 扩展的情况下打开 WSL 文件夹",
@@ -102,7 +102,7 @@
   "vs/workbench/contrib/remote/electron-sandbox/remote.cursor.contribution#windowsWslPathWarning.install": "安装 WSL 扩展(&&I)",
   "vs/workbench/contrib/remote/electron-sandbox/remote.cursor.contribution#windowsWslPathWarning.ok": "确定(&&O)",
   "vs/workbench/contrib/remote/electron-sandbox/remote.cursor.contribution#windowsWslPathWarning.extensionInstalled.message": "建议使用 WSL 扩展打开 WSL 文件夹",
-  "vs/workbench/contrib/remote/electron-sandbox/remote.cursor.contribution#windowsWslPathWarning.extensionInstalled.detail": "你打开的文件夹 ('{0}') 位于 WSL 文件系统中。你已安装 WSL 扩展。为获得最佳效果，请使用命令 'WSL: Connect to WSL'，或在 WSL 终端中用 'cursor .' 从 WSL 内部打开此文件夹。",
+  "vs/workbench/contrib/remote/electron-sandbox/remote.cursor.contribution#windowsWslPathWarning.extensionInstalled.detail": "你打开的文件夹 ('{0}') 位于 WSL 文件系统中。你已安装 WSL 扩展。为获得最佳效果，请使用命令 'WSL: Connect to WSL'，或在 WSL 终端中用 'cursor .' 从 WSL 内部打开此文件夹。Windows 路径: '{1}'。",
 
   "vs/workbench/contrib/scm/browser/editorBugbotViewPane#editorBugbotTitle": "审查",
 
@@ -112,7 +112,7 @@
   "vs/workbench/contrib/composer/browser/capabilities/chimes#chimes.unsafePath.unc": "出于安全考虑，自定义提示音路径不能是网络 (UNC) 路径。请使用本地文件路径。",
   "vs/workbench/contrib/composer/browser/capabilities/chimes#chimes.unsafePath.url": "自定义提示音路径不能是 URL。请使用本地文件路径。",
   "vs/workbench/contrib/composer/browser/capabilities/chimes#chimes.untrustedWorkspace": "工作区设置中配置了自定义提示音，但该工作区不受信任，将忽略该自定义提示音。",
-  "vs/workbench/contrib/composer/browser/capabilities/chimes#chimes.source": "Cursor 提示音",
+  "vs/workbench/contrib/composer/browser/capabilities/chimes#chimes.source": "Cursor 提示音（{0}）",
 
   "vs/workbench/contrib/composer/browser/composerMessageStorageService#checkpointHydrationErrorTitle": "加载会话失败",
   "vs/workbench/contrib/composer/browser/composerMessageStorageService#checkpointHydrationErrorDetail": "会话检查点数据可能已损坏。你可以开始新会话，或尝试重新加载窗口。",
@@ -173,7 +173,7 @@
   "vs/workbench/contrib/appLayout/electron-sandbox/glassModeActions#cursor.openGlassAndChangeToMultitask": "打开 Glass 并切换到多任务",
 
   "vs/workbench/contrib/cursorBlame/browser/aiBlameHover.contribution#cursor.blame.hoverDelay": "控制 Cursor Blame 悬停提示出现前的延迟毫秒数。未设置时使用 `#editor.hover.delay#`，最小值为 500ms。",
-  "vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursor.blame.hoverDelay": "控制 Cursor Blame 悬停提示出现前的延迟毫秒数。未设置时使用 `#editor.hover.delay#`，最小值为 500ms。",
+  "vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursor.blame.hoverDelay": "控制 Cursor Blame 悬停提示出现前的延迟毫秒数（{0}）。未设置时使用 `#editor.hover.delay#`，最小值为 500ms。",
   "vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlame.editorDecoration.enabled": "控制是否使用编辑器装饰在编辑器中显示 Blame 信息。",
   "vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlame.editorDecoration.forceDisabled": "启用后，强制禁用 git blame 编辑器装饰，覆盖任何工作区级设置。这是应用级设置。",
   "vs/workbench/contrib/cursorLocalTrace/browser/cursorLocalTrace.contribution#cursorLocalTraceMode": "启用后，在本地记录性能标记和测量结果 (例如 Chrome DevTools Performance)，并将 VS Code RPC 镜像到 DevTools Network 标签页。",
@@ -204,10 +204,10 @@
   "vs/workbench/contrib/cursorAiMarkdown/browser/chatFileReferenceContextMenu#copyPath": "复制路径",
 
   "vs/workbench/contrib/cursorBlame/browser/aiBlameHover.contribution#cursorBlameConfigurationTitle": "Cursor 代码归因",
-  "vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlame.category": "Cursor 代码归因",
-  "vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlame.explorerContextMenu": "Cursor 代码归因",
-  "vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlameSubmenu": "Cursor 代码归因",
-  "vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlameConfigurationTitle": "Cursor 代码归因",
+  "vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlame.category": "Cursor 代码归因 {0}",
+  "vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlame.explorerContextMenu": "Cursor 代码归因 {0}",
+  "vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlameSubmenu": "Cursor 代码归因 {0}",
+  "vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlameConfigurationTitle": "Cursor 代码归因 {0}",
   "vs/workbench/contrib/cursorBlame/browser/cursorBlameFileDecoration#cursorBlame": "Cursor 代码归因",
 
   "vs/workbench/contrib/cursorLocalTrace/browser/cursorLocalTrace.contribution#cursorLocalTraceModeConfigurationTitle": "本地跟踪模式",

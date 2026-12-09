@@ -133,8 +133,8 @@ app/resources/ion-dist/i18n/dynamic/en-US.json
 - 使用暂存文件统一提交修改. 任一步写入或复验失败时自动回滚已经提交的文件.
 - 在界面中检测 Node.js 版本, 管理员权限, 应用兼容状态和备份状态.
 - 首次启动先显示软件声明与隐私说明. 用户同意前不扫描本机应用, 不读取用量, 不检查版本.
-- 启动后可选检查 GitHub 最新正式版本. 用户可以手动下载官方 Release 更新包, 工作台会校验 SHA256 后打开所在目录, 不静默安装, 不强制更新.
-- 更新包使用 64 KB 缓冲区流式写入磁盘并同步计算 SHA256, 不再把最大 250 MB 的安装包整体保存在内存中.
+- 启动后可选检查 GitHub 最新正式版本. 用户可以手动下载官方工作台 Release 更新包, 工作台会校验 SHA256 后打开所在目录, 不静默安装, 不强制更新. Windows 上匹配本机 Cursor 构建的汉化引擎会在完成首次声明后自动检查和下载, 可在软件中心关闭, 且不会自动执行汉化操作.
+- 工作台更新包使用 64 KB 缓冲区流式写入磁盘并同步计算 SHA256, 不再把最大 250 MB 的安装包整体保存在内存中.
 - 已下载且 SHA256 与当前 Release 清单一致的更新包会直接复用; 损坏缓存会重新下载并通过可回滚的原子替换提交.
 - 关于页在下载过程中显示实时进度和当前阶段, 无 Content-Length 时仍显示累计下载 MB 数.
 - GitHub 项目、扩展市场、版本检查和更新下载会对 HTTP 500/502/503/504、超时及短暂连接失败执行有限重试, 403/404 等永久错误不会重复请求.
@@ -146,14 +146,14 @@ app/resources/ion-dist/i18n/dynamic/en-US.json
 从 [最新发行版](https://github.com/svipm/cursor-i18n-zh/releases/latest) 下载推荐的完整便携包:
 
 ```text
-localization-workbench-v0.4.3-windows.zip
+localization-workbench-v0.4.5-windows.zip
 ```
 
 执行步骤:
 
 1. 解压完整 ZIP, 不要只移动其中的 EXE.
 2. 如果要汉化 Cursor, 先安装 Node.js 18 或更高版本.
-3. 双击 `localization-workbench-v0.4.3.exe`.
+3. 双击 `localization-workbench-v0.4.5.exe`.
 4. 阅读并同意首次启动声明与隐私说明.
 5. 打开“备份”页, 为目标应用创建并校验当前版本原始备份.
 6. 打开“软件中心”, 选择目标语言并安装汉化.
@@ -179,7 +179,7 @@ localization-workbench-v0.4.3-windows.zip
 
 ## 新版本自动兼容
 
-工作台已经实现安全的自动兼容, 核心原则是“按结构识别, 按版本隔离备份, 结构异常时停止写入”.
+工作台具备本机安全适配与 GitHub 验证更新链路, 核心原则是“按结构识别, 按版本隔离备份, 结构异常时停止写入”. Windows 工作台可以选择在启动后及每 30 分钟检查兼容包, 并自动获取与本机 Cursor 构建匹配的已验证引擎. 此选项只更新汉化引擎, 不会自行安装汉化.
 
 Cursor 适配流程:
 
@@ -190,14 +190,19 @@ Cursor 适配流程:
 
 GitHub 自动兼容流程:
 
-1. `cursor-compat.yml` 每 6 小时读取 Cursor 官方稳定版下载接口.
+1. `cursor-compat.yml` 每周一 03:23 UTC 读取 Cursor 官方稳定版下载接口.
 2. 检测到 version 或 commit 变化后, 在隔离的 Windows Runner 临时目录中使用 Inno Setup 静默参数安装官方包. 安装阶段通过目标 version 和 commit 轮询完成状态, 限制 15 分钟并清理安装器进程树; 失败时保留安装日志证据, 不会因隐藏界面或派生进程长期阻塞.
 3. 校验安装包 Authenticode 签名, 实际安装版本和官方 commit, 然后执行完整 Node.js 测试及简繁双语言补丁预检.
    下载 API commit 与已签名安装包的 `product.json` commit 会分别记录. 两者不一致时以安装包实际身份执行补丁验证, 仍以 API commit 判断后续发行版变化.
-4. 将代码替换量, 工作台入口数量, 账号用量入口和 Cursor NLS 命中量与上一兼容版本比较, 并导出新版本 UI 文案候选清单. 低于安全门限, 安装超时或任务取消时停止构建并自动创建 GitHub Issue; 同版本后续验证成功时自动补充运行链接并关闭该 Issue.
-5. 全部通过后构建 EXE, 完整便携包和 SHA256 文件并上传为 Actions Artifact, 同时上传兼容性报告和文案扫描结果, 然后记录新的稳定版兼容基线.
+4. 将代码替换量, 工作台入口数量和 Cursor NLS 命中量与上一兼容版本比较, 并导出新版本 UI 文案候选清单. 账号套餐与用量入口作为可选适配项单独记录. 低于汉化安全门限或安装超时会停止构建并自动创建 GitHub Issue; 同一构建后续发布成功时自动补充运行链接并关闭该 Issue.
+5. 自动从 MIT 授权的 Microsoft `vscode-loc` 仓库读取简繁中文 NLS 译文快照, 校验 JSON、来源版本和 SHA256, 纳入汉化核心再执行双语门禁.
+6. 全部通过后, 验证 Windows 引擎 ZIP、manifest 和 SHA256 清单, 发布到按 Cursor 版本及 product commit 命名的独立 `cursor-compat-v<版本>-<product commit>` 预发布版. 已发布包会校验并复用, 工作台自身正式版本使用独立 Release 通道.
 
-该流程只生成待验证构建产物, 不会自动创建正式 GitHub Release. 正式发布仍需项目版本号, 更新日志和 `v*` 标签.
+7. 发布成功后将验证基线写回 GitHub 默认分支. 仓库公开, GitHub 会在连续 60 天没有仓库活动后停用定时工作流, 因此工作流会在连续 30 天没有活动时自动执行一次低频保活提交.
+
+8. Windows 桌面工作台按本机 `product.json` 中的 version 和 commit 查找对应兼容包, 校验 Release 身份、清单和 ZIP SHA256, 再将引擎写入工作台管理目录. 首次同意软件声明后, 自动检查并下载与当前 Cursor 构建完全匹配的已验证引擎, 用户可在软件中心关闭自动更新. 自动更新仅准备汉化引擎, 不会自行执行 Cursor 汉化或修改 Cursor 安装文件.
+
+基础 NLS 文案来源于自动更新的 VS Code 简繁中文翻译. Cursor 新增的专有文案仍需自动兼容门禁确认, 非预期的上游结构变化会停止兼容发布, 而不是发布未经验证的补丁.
 
 Claude Desktop 适配流程:
 
@@ -210,10 +215,10 @@ Claude Desktop 适配流程:
 
 ### macOS
 
-macOS 构建由 GitHub Actions 的 `macos-14` Runner 生成:
+macOS 构建由 GitHub Actions 的 `macos-15` Runner 生成:
 
-- `localization-workbench-v0.4.3-macos.dmg`: 推荐安装包.
-- `localization-workbench-v0.4.3-macos-app.zip`: 保留完整 `.app` 的便携压缩包.
+- `localization-workbench-v0.4.5-macos.dmg`: 推荐安装包.
+- `localization-workbench-v0.4.5-macos-app.zip`: 保留完整 `.app` 的便携压缩包.
 - 默认构建 Universal Binary, 同时包含 Apple Silicon `arm64` 和 Intel `x86_64`.
 - 从 Finder 启动时会定位 PATH, Homebrew, NVM, Volta, asdf, mise 和 fnm 中的 Node.js, 并使用检测到的实际可执行文件运行 Cursor 引擎.
 - 自动定位 `/Applications/Cursor.app/Contents/Resources/app` 和 `/Applications/Claude.app/Contents/Resources`.
@@ -222,7 +227,7 @@ macOS 构建由 GitHub Actions 的 `macos-14` Runner 生成:
 - 管理员启动时保留原用户 HOME, UID 和 GID. 用户级配置与备份写入后恢复原用户所有权, 避免产生 root 所有文件.
 - `.app` 内置 Cursor 引擎依赖及对应第三方许可证, Claude 翻译资源来源和 Apache-2.0 声明与 Windows 便携包保持一致.
 
-当前 Windows 主机无法运行 macOS 应用. 仓库通过目标平台条件编译和 `macos-14` 原生 CI 完成 Universal 构建, 双架构检查, Info.plist 校验, `.app` 签名校验, ZIP 完整性检查和 DMG 挂载结构验证. 配置 Apple 开发者证书与公证 Secrets 后会自动执行 Developer ID 签名, notarization, stapling 和 Gatekeeper 验证; 未配置时生成 ad-hoc 签名测试产物. 正式发布前仍应在真实 Mac 上执行一次 Cursor 与 Claude Desktop 安装、恢复和启动验收.
+当前 Windows 主机无法运行 macOS 应用. 仓库通过目标平台条件编译和 `macos-15` 原生 CI 完成 Universal 构建, 双架构检查, Info.plist 校验, `.app` 签名校验, ZIP 完整性检查和 DMG 挂载结构验证. 配置 Apple 开发者证书与公证 Secrets 后会自动执行 Developer ID 签名, notarization, stapling 和 Gatekeeper 验证; 未配置时生成 ad-hoc 签名测试产物. 正式发布前仍应在真实 Mac 上执行一次 Cursor 与 Claude Desktop 安装、恢复和启动验收.
 
 ## MCP, Skill 与提示词安全
 
@@ -290,10 +295,10 @@ GitHub Actions 会并行执行 Windows 与 macOS 测试和构建. Windows 生成
 
 ## 发布产物
 
-- `localization-workbench-v0.4.3-windows.zip`: Windows 推荐下载, 包含工作台 EXE, Cursor 引擎, 词典, Node.js 依赖, README 和第三方许可证.
-- `localization-workbench-v0.4.3.exe`: Windows 单文件 GUI. Claude Desktop 功能可独立运行; Cursor 功能仍需要完整便携包和 Node.js 18+.
-- `localization-workbench-v0.4.3-macos.dmg`: macOS 推荐安装包.
-- `localization-workbench-v0.4.3-macos-app.zip`: macOS `.app` 便携包, 内含 Cursor 汉化引擎和运行依赖.
+- `localization-workbench-v0.4.5-windows.zip`: Windows 推荐下载, 包含工作台 EXE, Cursor 引擎, 词典, Node.js 依赖, README 和第三方许可证.
+- `localization-workbench-v0.4.5.exe`: Windows 单文件 GUI. Claude Desktop 功能可独立运行; Cursor 功能仍需要完整便携包和 Node.js 18+.
+- `localization-workbench-v0.4.5-macos.dmg`: macOS 推荐安装包.
+- `localization-workbench-v0.4.5-macos-app.zip`: macOS `.app` 便携包, 内含 Cursor 汉化引擎和运行依赖.
 - `cursor-i18n-zh-windows.zip`: Cursor 终端版和传统入口.
 - `SHA256SUMS.txt`: 所有发布文件的 SHA256 校验值.
 
@@ -307,7 +312,7 @@ GitHub Actions 会并行执行 Windows 与 macOS 测试和构建. Windows 生成
 - [OpenCC-JS](https://github.com/nk2028/opencc-js): 简繁转换运行时, MIT 与 Apache-2.0. OpenCC 字典数据遵守 Apache-2.0.
 - [Tauri](https://github.com/tauri-apps/tauri): 桌面 GUI 框架, MIT 或 Apache-2.0.
 - `ureq`, `rusqlite`, `Serde`, `AES-GCM`, `Argon2`, `RustCrypto hashes` 等 Rust 依赖: 具体版本由 `desktop-sample/src-tauri/Cargo.lock` 固定.
-- Microsoft 官方中文语言包 `ms-ceintl.vscode-language-pack-zh-hans` 和 `ms-ceintl.vscode-language-pack-zh-hant`: 仅通过 Cursor CLI 按需安装或读取, 本仓库和 Release 不重新分发其内容.
+- [microsoft/vscode-loc](https://github.com/microsoft/vscode-loc): Microsoft VS Code 简体与繁体中文翻译源. 本仓库仅提取 NLS `main.i18n.json`, 不分发 VSIX 扩展包. 每个构建在 `language-packs/source.json` 记录固定 commit 和 SHA256, 并附带 Microsoft MIT 许可证.
 - 扩展市场引用 [microsoft/playwright-mcp](https://github.com/microsoft/playwright-mcp), [upstash/context7](https://github.com/upstash/context7), [modelcontextprotocol/servers](https://github.com/modelcontextprotocol/servers) 和 [anthropics/skills](https://github.com/anthropics/skills). 仓库只保存安装清单, 不内嵌这些项目的程序包; 用户主动安装时从 npm 或 GitHub Raw 获取, 使用时遵守各来源仓库许可证.
 
 仅用于实现调研和设计参考, 未复制其代码, 图标, 翻译文件或发行资源:

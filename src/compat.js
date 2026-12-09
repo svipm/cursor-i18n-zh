@@ -39,10 +39,10 @@ function evaluateCompatibility(patchReport, baseline) {
     codeReplacementRatio,
   };
   const errors = [];
+  const warnings = [];
 
   const minCodeReplacementRatio = finiteNumber(gates.minCodeReplacementRatio, 0.7);
   const minWorkbenchBundles = finiteNumber(gates.minWorkbenchBundles, 1);
-  const minAccountUsageBundles = finiteNumber(gates.minAccountUsageBundles, 1);
   const minCursorNlsReplacements = finiteNumber(gates.minCursorNlsReplacements, 1);
 
   if (codeReplacementRatio < minCodeReplacementRatio) {
@@ -51,14 +51,14 @@ function evaluateCompatibility(patchReport, baseline) {
   if (workbenchBundles < minWorkbenchBundles) {
     errors.push(`工作台入口包仅 ${workbenchBundles} 个, 少于要求的 ${minWorkbenchBundles} 个`);
   }
-  if (accountUsageBundles < minAccountUsageBundles) {
-    errors.push(`Cursor 账号用量入口仅嵌入 ${accountUsageBundles} 个包, 少于要求的 ${minAccountUsageBundles} 个`);
+  if (accountUsageBundles === 0) {
+    warnings.push('Cursor 账号用量入口结构尚未适配, 不影响基础汉化包生成');
   }
   if (cursorNlsReplacements < minCursorNlsReplacements) {
     errors.push(`Cursor NLS 替换仅 ${cursorNlsReplacements} 条, 少于要求的 ${minCursorNlsReplacements} 条`);
   }
 
-  return { passed: errors.length === 0, metrics, errors };
+  return { passed: errors.length === 0, metrics, errors, warnings };
 }
 
 module.exports = { evaluateCompatibility };

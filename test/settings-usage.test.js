@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const { embedAccountUsage, INJECTION_MARKER } = require('../src/settings-usage');
+const { accountUsageSignals, embedAccountUsage, INJECTION_MARKER } = require('../src/settings-usage');
 
 const MARKER_RE = new RegExp(INJECTION_MARKER.replace(/[!]/g, '\\!'));
 
@@ -117,6 +117,28 @@ test('reports a structural reason instead of guessing when the React account lis
   assert.equal(result.injected, false);
   assert.equal(result.reason, 'react-account-anchor-missing');
   assert.equal(result.text, source);
+});
+
+test('summarizes account structure signals without returning bundle source text', () => {
+  const signals = accountUsageSignals(reactFixture());
+
+  assert.equal(signals.reactAccountDescription, true);
+  assert.equal(signals.reactAccountList, true);
+  assert.equal(signals.accountFunctions.length, 2);
+  assert.deepEqual(signals.accountFunctions[1], {
+    hasAccountList: true,
+    hasAccessibleLabel: true,
+    hasAccountEntry: true,
+    hasAccountLabel: true,
+    hasPlanUsageEntry: false,
+    hasSettingsHeading: true,
+  });
+  assert.ok(signals.tokenContexts['account-description'][0].includes('marker:account-description'));
+  assert.ok(signals.tokenContexts['account-list-label'][0].includes('marker:account-list-label'));
+  assert.ok(signals.tokenContexts['plan-usage-title'][0].includes('marker:plan-usage-title'));
+  assert.ok(signals.tokenContexts['account-list-label'][0].length > 60);
+  assert.equal(JSON.stringify(signals).includes('Manage your account and billing'), false);
+  assert.equal(JSON.stringify(signals).includes('Plan & Usage'), false);
 });
 
 test('binds the real plan usage component when an earlier function logs the same text', () => {

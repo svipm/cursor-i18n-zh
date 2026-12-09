@@ -58,13 +58,27 @@ function main() {
   fs.writeFileSync(outputPath, `${JSON.stringify(result, null, 2)}\n`);
   console.log(`兼容性报告: ${path.relative(ROOT, outputPath)}`);
   console.log(`代码替换: ${evaluation.metrics.codeReplacements}, 工作台入口: ${evaluation.metrics.workbenchBundles}, 账号用量入口: ${evaluation.metrics.accountUsageBundles}, Cursor NLS: ${evaluation.metrics.cursorNlsReplacements}`);
+  for (const warning of evaluation.warnings || []) console.warn(`[兼容性警告] ${warning}`);
   if (!evaluation.passed) throw new Error(`Cursor ${ctx.product.version} 未通过自动兼容门禁:\n- ${evaluation.errors.join('\n- ')}`);
   console.log(`Cursor ${ctx.product.version} (${String(ctx.product.commit || '').slice(0, 8)}) 自动兼容门禁通过.`);
+}
+
+// GitHub Actions 只把 workflow command 写进公开的 check-run annotation,
+// 普通 stderr 需要仓库 admin 权限才能下载日志. 把门禁失败原因转成 annotation,
+// 维护者无需登录下载日志就能看到具体是哪一项门禁未通过.
+function escapeAnnotation(value) {
+  return String(value)
+    .replace(/%/g, '%25')
+    .replace(/\r/g, '%0D')
+    .replace(/\n/g, '%0A');
 }
 
 try {
   main();
 } catch (error) {
   console.error(`[错误] ${error.message}`);
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    console.log(`::error title=Cursor compatibility gate::${escapeAnnotation(error.message)}`);
+  }
   process.exitCode = 1;
 }

@@ -10,6 +10,11 @@ $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Channel = 'stable'
 $Platform = 'win32-x64-user'
+$Repository = if ($env:GITHUB_REPOSITORY -match '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
+  $env:GITHUB_REPOSITORY
+} else {
+  'svipm/cursor-i18n-zh'
+}
 $ApiUrl = "https://cursor.com/api/download?platform=$Platform&releaseTrack=$Channel"
 
 function Resolve-RepoPath([string]$Value) {
@@ -24,10 +29,10 @@ $version = [string]$response.version
 $commit = [string]$response.commitSha
 $downloadUrl = [string]$response.downloadUrl
 
-if ($version -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$') {
+if ($version -notmatch '^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$') {
   throw "Cursor API returned an invalid version: $version"
 }
-if ($commit -notmatch '^[0-9a-f]{40}$') {
+if ($commit -cnotmatch '^[0-9a-f]{40}$') {
   throw "Cursor API returned an invalid commit: $commit"
 }
 $uri = [Uri]$downloadUrl
@@ -64,13 +69,48 @@ if (Test-Path -LiteralPath $BaselineFile -PathType Leaf) {
     [string]$baseline.commit
   }
 }
-$changed = $Force.IsPresent -or $version -ne $baselineVersion -or $commit -ne $baselineCommit
+$identityChanged = $version -ne $baselineVersion -or $commit -ne $baselineCommit
+$compatibilityReleaseMissing = $false
+if (!$Force.IsPresent -and !$identityChanged -and $baselineCommit -match '^[0-9a-f]{40}$') {
+  $compatibilityTag = "cursor-compat-v$version-$([string]$baseline.commit)"
+  $headers = @{
+    Accept = 'application/vnd.github+json'
+    'User-Agent' = 'cursor-i18n-zh-compatibility-check'
+  }
+  if (![string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+    $headers.Authorization = "Bearer $env:GH_TOKEN"
+  }
+  try {
+    $existingRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases/tags/$compatibilityTag" `
+      -Headers $headers -TimeoutSec 30
+    $requiredAssets = @('cursor-i18n-zh-windows.zip', 'cursor-compat.json', 'SHA256SUMS-cursor.txt')
+    $publishedAssets = @($existingRelease.assets | ForEach-Object { [string]$_.name })
+    $missingAssets = @($requiredAssets | Where-Object { $_ -notin $publishedAssets })
+    if ($existingRelease.draft -or !$existingRelease.prerelease -or $missingAssets.Count -gt 0) {
+      $compatibilityReleaseMissing = $true
+      $missingText = if ($missingAssets.Count) { " Missing assets: $($missingAssets -join ', ')." } else { '' }
+      Write-Warning "The published compatibility Release for the recorded Cursor build is incomplete.$missingText"
+    }
+  } catch {
+    $statusCode = 0
+    if ($null -ne $_.Exception.Response -and $null -ne $_.Exception.Response.StatusCode) {
+      $statusCode = [int]$_.Exception.Response.StatusCode
+    }
+    if ($statusCode -eq 404) {
+      $compatibilityReleaseMissing = $true
+      Write-Warning "No public compatibility Release exists for the recorded Cursor build ($compatibilityTag)."
+    } else {
+      throw "Unable to check the existing Cursor compatibility Release: $($_.Exception.Message)"
+    }
+  }
+}
+
+$changed = $Force.IsPresent -or $identityChanged -or $compatibilityReleaseMissing
 
 if ($env:GITHUB_OUTPUT) {
   Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "changed=$($changed.ToString().ToLowerInvariant())"
   Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$version"
   Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "commit=$commit"
-  Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "download_url=$downloadUrl"
 }
 
 Write-Host "Cursor stable: $version ($($commit.Substring(0, 8)))"

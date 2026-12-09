@@ -5,6 +5,8 @@ node_modules/
 dist/
 build/
 backup/
+/language-packs/
+/.language-packs-*/
 *.log
 
 # IDE

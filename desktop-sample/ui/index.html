@@ -50,7 +50,7 @@
             <div><strong id="permissionTitle">正在检查权限</strong><small id="permissionText">请稍候...</small></div>
           </div>
           <div class="version-row">
-            <span>双应用工作台</span><span>v0.4.3</span>
+            <span>双应用工作台</span><span>v0.4.5</span>
           </div>
         </div>
       </aside>
@@ -134,7 +134,7 @@
               <div class="app-meta stacked-meta">
                 <span id="cursorVersion">版本: 检测中</span>
                 <span id="cursorInstallState">正在定位 resources/app...</span>
-                <span class="adapter-state">适配器 v0.4.3</span>
+                <span class="adapter-state">适配器 v0.4.5</span>
                 <span id="cursorCompatibility" class="compatibility-state">正在检测新版本兼容性</span>
               </div>
               <button class="primary-button configure-button" data-open-app="cursor">配置汉化 <span>→</span></button>
@@ -156,6 +156,41 @@
               <button class="primary-button configure-button" data-open-app="claude">配置汉化 <span>→</span></button>
             </article>
           </div>
+
+          <article id="cursorCompatCard" class="runtime-card cursor-compat-card checking" aria-live="polite" aria-busy="true">
+            <div class="runtime-icon">ZH</div>
+            <div class="runtime-content">
+              <div class="runtime-title-row">
+                <div><h3>Cursor 汉化兼容引擎</h3><span>按本机 Cursor 构建检查经过验证的引擎</span></div>
+                <span id="cursorCompatState" class="pill neutral">正在检查</span>
+              </div>
+              <p id="cursorCompatMessage">正在查找与当前 Cursor 构建匹配的汉化引擎...</p>
+              <div class="cursor-compat-facts">
+                <span>Cursor<strong id="cursorCompatVersion">--</strong></span>
+                <span>构建提交<strong id="cursorCompatCommit">--</strong></span>
+                <span>已验证引擎<strong id="cursorCompatEngineVersion">--</strong></span>
+              </div>
+              <div id="cursorCompatLocales" class="cursor-compat-locales"></div>
+              <span id="cursorCompatAppPath" class="cursor-compat-path">Cursor 目录: --</span>
+              <span id="cursorCompatEnginePath" class="cursor-compat-path">引擎目录: 工作台管理目录</span>
+              <span id="cursorCompatValidatedAt" class="cursor-compat-validated">尚无兼容验证记录</span>
+              <label id="cursorCompatAutoUpdateRow" class="cursor-compat-auto-update" hidden>
+                <input id="cursorCompatAutoUpdate" type="checkbox" />
+                自动下载与本机匹配的已验证引擎
+              </label>
+              <div id="cursorCompatProgress" class="progress-wrap hidden" aria-live="polite">
+                <div class="progress-label"><span id="cursorCompatProgressText">正在准备兼容引擎...</span><strong id="cursorCompatProgressValue">0%</strong></div>
+                <div class="progress-track"><div id="cursorCompatProgressBar" class="progress-bar"></div></div>
+              </div>
+              <div class="cursor-compat-actions">
+                <button id="checkCursorCompatibilityButton" class="secondary-button">重新检查</button>
+                <button id="updateCursorCompatibilityButton" class="primary-button" hidden>更新汉化引擎</button>
+                <button id="viewCursorCompatibilityButton" class="secondary-button" hidden>查看验证记录</button>
+              <span id="cursorCompatProgressStatus" class="cursor-compat-progress-status" role="status" aria-atomic="true"></span>
+              </div>
+              <p class="cursor-compat-note">同意首次声明后, 工作台会自动下载与本机 Cursor 构建匹配且已验证的引擎。下载不会安装或启用汉化, 也不会修改 Cursor 安装文件。</p>
+            </div>
+          </article>
 
           <article id="extensionOverviewCard" class="runtime-card extension-overview-card" aria-live="polite">
             <div class="runtime-icon">MCP</div>
@@ -487,7 +522,7 @@
               </div>
               <div class="about-hero-emblem" aria-hidden="true">
                 <strong>译</strong>
-                <span class="about-version-badge">v0.4.3</span>
+                <span class="about-version-badge">v0.4.5</span>
               </div>
             </div>
 
@@ -518,7 +553,7 @@
                   <span id="updateState" class="pill neutral">正在检查</span>
                 </div>
                 <div class="update-version-facts">
-                  <span>当前版本<strong id="updateCurrentVersion">v0.4.3</strong></span>
+                  <span>当前版本<strong id="updateCurrentVersion">v0.4.5</strong></span>
                   <span>最新版本<strong id="updateLatestVersion">--</strong></span>
                 </div>
                 <p id="updateMessage" class="update-message">正在连接 GitHub 检查正式发行版...</p>
@@ -566,7 +601,7 @@
                   <li>汉化会修改本机应用资源, 安装前必须完成对应版本备份和 SHA256 校验.</li>
                   <li>Cursor 用量监控只向 Cursor 自有接口查询数据, 登录令牌不返回前端、不写日志、不落盘.</li>
                   <li>MCP 密钥、环境变量和请求头只在 Rust 后端处理, 前端仅显示脱敏字段, 修改前自动备份配置.</li>
-                  <li>更新检查只读取 GitHub 正式发行版信息, 不自动下载、不静默安装、不强制更新.</li>
+                  <li>工作台自身版本检查只读取 GitHub 正式发行版信息, 不自动下载、不静默安装、不强制更新.</li>
                   <li>执行安装或恢复前请保存工作, 工作台会自动退出目标应用并确认进程完全结束.</li>
                 </ul>
                 <div class="about-actions">
@@ -724,7 +759,7 @@
                 <li>软件检测、备份、校验和恢复均在本机执行. 备份只保存在界面显示的本地目录.</li>
                 <li>Cursor 用量监控只读本机登录状态. 令牌仅在 Rust 后端内存中使用, 只发送给 Cursor 自有接口, 不返回前端、不写日志、不落盘.</li>
                 <li>扩展管理只读取用户选择范围内的 MCP 与 Skill. MCP 密钥和请求头不返回前端, 配置修改前会创建本地备份.</li>
-                <li>版本检查只向 GitHub 请求公开发行版信息, 不携带 Cursor 或 Claude 账号信息, 不自动下载、不静默安装、不强制更新.</li>
+                <li>工作台自身版本检查只向 GitHub 请求公开发行版信息, 不携带 Cursor 或 Claude 账号信息, 不自动下载、不静默安装、不强制更新. 同意使用后, 工作台会自动下载与本机 Cursor 构建匹配且经过验证的兼容引擎, 不会自动安装汉化.</li>
                 <li>GitHub 头像仅在打开关于页时按需加载. 不同意本说明可以直接退出, 工作台不会继续初始化.</li>
               </ul>
             </article>

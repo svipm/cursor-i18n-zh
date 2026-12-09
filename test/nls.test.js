@@ -17,7 +17,8 @@ const {
   validateNlsPlaceholders,
   waitForLanguagePackRemoval,
 } = require('../src/nls');
-const { toTraditional } = require('../src/locale');
+const { loadDicts } = require('../src/dict');
+const { getLanguageProfile, toTraditional } = require('../src/locale');
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cursor-i18n-nls-'));
@@ -114,6 +115,25 @@ test('validates NLS placeholders as an order-independent multiset', () => {
     () => validateNlsPlaceholders('Open {0} with {1}', '使用 {0} 开启', 'module#key'),
     /module#key 占位符不一致/,
   );
+});
+
+test('preserves Cursor-specific NLS placeholders', () => {
+  const { nls } = loadDicts(path.join(__dirname, '..', 'dict'));
+  const expected = new Map([
+    ['vs/workbench/contrib/composer/electron-sandbox/webviewBrowserManager#passkeyHybridUnsupported', [0]],
+    ['vs/workbench/contrib/remote/electron-sandbox/remote.cursor.contribution#wslMntWorkspaceWarning.detail', [0, 1]],
+    ['vs/workbench/contrib/remote/electron-sandbox/remote.cursor.contribution#windowsWslPathWarning.extensionInstalled.detail', [0, 1]],
+    ['vs/workbench/contrib/composer/browser/capabilities/chimes#chimes.source', [0]],
+    ['vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursor.blame.hoverDelay', [0]],
+    ['vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlame.category', [0]],
+    ['vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlame.explorerContextMenu', [0]],
+    ['vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlameSubmenu', [0]],
+    ['vs/workbench/contrib/cursorBlame/browser/cursorBlame.contribution#cursorBlameConfigurationTitle', [0]],
+  ]);
+
+  for (const [key, placeholders] of expected) {
+    assert.deepEqual(extractNlsPlaceholders(nls[key]), placeholders, key);
+  }
 });
 
 test('skips language pack entries with mismatched placeholders and reports the count', () => {
@@ -271,6 +291,92 @@ test('converts only a fallback Simplified Chinese language pack', (t) => {
   assert.equal(converterCalls, 1);
 });
 
+test('chooses the installed pack by default and the bundled pack when requested', (t) => {
+  const preference = 'CURSOR_I18N_PREFER_EMBEDDED_LANGUAGE_PACK';
+  const initial = process.env[preference];
+  delete process.env[preference];
+  t.after(() => {
+    if (initial === undefined) delete process.env[preference];
+    else process.env[preference] = initial;
+  });
+
+  const appDir = tempDir(t);
+  const homeDir = tempDir(t);
+  const embeddedLanguagePackRoot = tempDir(t);
+  const profile = getLanguageProfile('zh-tw');
+  const source = ['File', 'Save'];
+  writeJson(path.join(appDir, 'out', 'nls.keys.json'), [['module', ['file', 'save']]]);
+  writeJson(path.join(embeddedLanguagePackRoot, 'zh-cn', 'translations', 'main.i18n.json'), {
+    contents: { module: { file: '文件', save: '保存' } },
+  });
+  const options = { homeDir, embeddedLanguagePackRoot, profile };
+  const fallback = buildPatchedNls(appDir, source, {}, options);
+  assert.deepEqual(fallback.messages, ['檔案', '儲存']);
+  assert.equal(fallback.langPackSource, 'embedded');
+  assert.equal(fallback.usedFallbackLanguagePack, true);
+
+  writeJson(path.join(embeddedLanguagePackRoot, 'zh-tw', 'translations', 'main.i18n.json'), {
+    contents: { module: { file: '檔案', save: '儲存檔案' } },
+  });
+  const embedded = buildPatchedNls(appDir, source, {}, options);
+  assert.deepEqual(embedded.messages, ['檔案', '儲存檔案']);
+  assert.equal(embedded.langPackSource, 'embedded');
+  assert.equal(embedded.usedFallbackLanguagePack, false);
+
+  writeJson(path.join(homeDir, '.cursor', 'extensions', `${profile.languagePackId}-1.0.0`, 'translations', 'main.i18n.json'), {
+    contents: { module: { file: '檔案', save: '存檔' } },
+  });
+  const installed = buildPatchedNls(appDir, source, {}, options);
+  assert.deepEqual(installed.messages, ['檔案', '存檔']);
+  assert.equal(installed.langPackSource, 'installed');
+  assert.equal(installed.usedFallbackLanguagePack, false);
+
+  process.env[preference] = '1';
+  const preferred = buildPatchedNls(appDir, source, {}, options);
+  assert.deepEqual(preferred.messages, ['檔案', '儲存檔案']);
+  assert.equal(preferred.langPackSource, 'embedded');
+});
+
+test('skips incompatible dictionary entries without losing official or valid custom translations', (t) => {
+  const appDir = tempDir(t);
+  const homeDir = tempDir(t);
+  const embeddedLanguagePackRoot = tempDir(t);
+  const profile = getLanguageProfile('zh-cn');
+  writeJson(path.join(appDir, 'out', 'nls.keys.json'), [[
+    'module', ['changed', 'untranslated', 'same', 'same', 'safe', '__proto__'],
+  ]]);
+  writeJson(path.join(embeddedLanguagePackRoot, 'zh-cn', 'translations', 'main.i18n.json'), {
+    contents: { module: { changed: '移动 {0} 到 {1}', same: '歧义', safe: '保存' } },
+  });
+  const result = buildPatchedNls(appDir, ['Move {0} to {1}', 'Open {0}', 'First', 'Second', 'Save', 'Property'], {
+    'module#changed': '移动 {0}',
+    'module#untranslated': '打开',
+    'module#same': '歧义',
+    'module#safe': '保存文件',
+    'module#__proto__': '属性',
+  }, { homeDir, embeddedLanguagePackRoot, profile, skipIncompatibleDictionaryEntries: true });
+
+  assert.deepEqual(result.messages, ['移动 {0} 到 {1}', 'Open {0}', 'First', 'Second', '保存文件', 'Property']);
+  assert.equal(result.count, 1);
+  assert.deepEqual(result.dictionarySkipped.map(({ key, reason }) => ({ key, reason })), [
+    { key: 'module#changed', reason: 'placeholder-mismatch' },
+    { key: 'module#untranslated', reason: 'placeholder-mismatch' },
+    { key: 'module#same', reason: 'ambiguous-key' },
+    { key: 'module#__proto__', reason: 'unsafe-key' },
+  ]);
+});
+
+test('keeps malformed NLS bundles fatal in compatibility mode', (t) => {
+  const appDir = tempDir(t);
+  const keysPath = path.join(appDir, 'out', 'nls.keys.json');
+  const options = { skipIncompatibleDictionaryEntries: true };
+  writeJson(keysPath, [['module', 'key']]);
+  assert.throws(() => buildPatchedNls(appDir, ['Text'], {}, options), /无效的模块或 key 数组/);
+
+  writeJson(keysPath, [['module', ['key', 'another']]]);
+  assert.throws(() => buildPatchedNls(appDir, ['Text'], {}, options), /展开数 .* 条数 .* 不一致/);
+});
+
 test('rejects ambiguous duplicate keys and invalid dictionary placeholders', (t) => {
   const appDir = tempDir(t);
   const sourcePath = path.join(appDir, 'original.messages.json');
@@ -287,6 +393,26 @@ test('rejects ambiguous duplicate keys and invalid dictionary placeholders', (t)
   assert.throws(
     () => buildPatchedNls(appDir, sourcePath, { 'module#same': '译文' }),
     /占位符不一致/,
+  );
+});
+
+test('reports every NLS dictionary placeholder mismatch in one validation run', (t) => {
+  const appDir = tempDir(t);
+  const sourcePath = path.join(appDir, 'original.messages.json');
+  const keysPath = path.join(appDir, 'backup', 'nls.keys.json');
+  writeJson(keysPath, [['module', ['first', 'second']]]);
+  writeJson(sourcePath, ['Open {0}', 'Move {0} to {1}']);
+
+  assert.throws(
+    () => buildPatchedNls(appDir, sourcePath, {
+      'module#first': '打开',
+      'module#second': '移动到 {0}',
+    }, { keysPath }),
+    (error) => {
+      assert.match(error.message, /module#first/);
+      assert.match(error.message, /module#second/);
+      return true;
+    },
   );
 });
 

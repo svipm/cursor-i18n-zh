@@ -252,7 +252,9 @@ test('desktop UI manages Cursor and Claude Code MCP, Skills, prompts and market'
   assert.match(cargo, /windows-sys/);
   assert.match(market, /api\.github\.com\/repos\/\{slug\}\/commits/);
   assert.match(market, /raw\.githubusercontent\.com/);
-  assert.match(buildWorkflow, /runs-on: macos-14/);
+  // 只校验 macOS 任务仍在构建工作流中. 固定写入具体镜像标签 (如 macos-14)
+  // 会在 GitHub 下线该 Runner 后误报, 反而掩盖真正的工作流改动.
+  assert.match(buildWorkflow, /runs-on: macos-/);
   assert.match(buildWorkflow, /package-macos\.sh/);
   assert.match(desktopMain, /target_os = "macos"/);
 });
@@ -282,8 +284,8 @@ test('desktop release flow downloads verified optional updates and scans publish
   assert.match(buildWorkflow, /Scan sensitive information/);
   assert.match(buildWorkflow, /WINDOWS_CERTIFICATE/);
   assert.match(buildWorkflow, /Get-AuthenticodeSignature/);
-  assert.match(buildWorkflow, /actions\/cache\/restore@v4/);
-  assert.match(buildWorkflow, /actions\/cache\/save@v4/);
+  assert.match(buildWorkflow, /actions\/cache\/restore@v\d+/);
+  assert.match(buildWorkflow, /actions\/cache\/save@v\d+/);
 });
 
 test('desktop UI provides accessible focus, keyboard navigation and long-operation feedback', () => {
@@ -315,7 +317,7 @@ test('desktop UI gates first launch before local or network initialization', () 
   assert.match(html, /软件声明/);
   assert.match(html, /隐私说明/);
   assert.match(script, /i18nWorkbench\.firstRunConsent\.v2/);
-  assert.match(script, /if \(!browserPreviewSection\) await waitForFirstRunConsent\(\);\s*await refreshEnvironmentAndApps\(\);/);
+  assert.match(script, /if \(!browserPreviewSection\) await waitForFirstRunConsent\(\);\s*state\.initialized = true;\s*await refreshEnvironmentAndApps\(\);/);
   assert.match(script, /get\("preview"\)/);
   assert.match(script, /\["about", "extensions"\]\.includes\(requestedBrowserPreview\)/);
   assert.ok(
@@ -375,7 +377,7 @@ test('desktop and package versions are synchronized', () => {
 test('Cursor compatibility workflow bounds and cleans silent installer execution', () => {
   assert.match(cursorCompatWorkflow, /compatibility:\s*[\s\S]*?timeout-minutes:\s*45/);
   assert.match(cursorCompatWorkflow, /Download and install official Cursor build\s*\n\s*timeout-minutes:\s*15/);
-  assert.match(cursorCompatWorkflow, /Start-Process[^\n]+-PassThru\s*$/m);
+  assert.match(cursorCompatWorkflow, /Start-Process[^\n]+-WindowStyle Hidden -PassThru\s*$/m);
   assert.doesNotMatch(cursorCompatWorkflow, /Start-Process -FilePath \$installer[^\n]+-Wait/);
   for (const flag of ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/NOICONS', '/CURRENTUSER']) {
     assert.ok(cursorCompatWorkflow.includes(`'${flag}'`));
@@ -390,8 +392,9 @@ test('Cursor compatibility workflow bounds and cleans silent installer execution
   assert.match(cursorCompatWorkflow, /differs from signed installer product commit/);
   assert.match(cursorCompatWorkflow, /Start-Process -FilePath taskkill\.exe[^\n]+-Wait -PassThru/);
   assert.match(cursorCompatWorkflow, /cleanup\.ExitCode -ne 0/);
-  assert.match(cursorCompatWorkflow, /needs\.compatibility\.result != 'success'/);
-  assert.match(cursorCompatWorkflow, /resolve-failure:[\s\S]+needs\.compatibility\.result == 'success'/);
+  assert.match(cursorCompatWorkflow, /needs\.compatibility\.result == 'failure'/);
+  assert.match(cursorCompatWorkflow, /needs\.compatibility\.result == 'cancelled'/);
+  assert.match(cursorCompatWorkflow, /resolve-failure:[\s\S]+needs\.publish\.result == 'success'/);
   assert.match(cursorCompatWorkflow, /Close resolved compatibility issue/);
   assert.match(cursorCompatWorkflow, /state_reason: 'completed'/);
 });
