@@ -338,7 +338,7 @@ jobs:
 
       - name: Upload compatibility reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: cursor-${{ needs.detect.outputs.version }}-compatibility-reports
           path: |
@@ -348,7 +348,7 @@ jobs:
           retention-days: 30
 
       - name: Hand off verified package to publisher
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: cursor-compat-release-assets
           path: |
@@ -387,7 +387,7 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Download verified package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v5
         with:
           name: cursor-compat-release-assets
           path: dist
