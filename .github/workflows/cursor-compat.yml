@@ -2,7 +2,7 @@ name: Cursor stable compatibility
 
 on:
   schedule:
-    - cron: '23 */6 * * *'
+    - cron: '23 3 * * 1'
   workflow_dispatch:
     inputs:
       force:
