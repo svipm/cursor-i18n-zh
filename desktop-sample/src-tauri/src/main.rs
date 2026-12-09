@@ -4,7 +4,6 @@
 )]
 
 mod adapters;
-mod cursor_compat;
 mod extensions;
 mod github;
 mod market;
@@ -15,7 +14,6 @@ mod usage;
 use adapters::{
     ActionRequest, AppStatus, BackupRecord, EnvironmentStatus, OperationResult, ProgressSink,
 };
-use cursor_compat::CursorCompatibilityStatus;
 use release::UpdateStatus;
 use tauri::{AppHandle, Emitter};
 use usage::UsageOverview;
@@ -52,13 +50,6 @@ async fn check_for_updates() -> Result<UpdateStatus, String> {
 }
 
 #[tauri::command]
-async fn check_cursor_compatibility() -> Result<CursorCompatibilityStatus, String> {
-    tauri::async_runtime::spawn_blocking(cursor_compat::check_cursor_compatibility)
-        .await
-        .map_err(|error| format!("Cursor 兼容包检查线程异常: {error}"))?
-}
-
-#[tauri::command]
 async fn download_latest_update(app: AppHandle) -> Result<release::UpdateDownloadResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         release::download_latest_update(|percent, message| {
@@ -70,23 +61,6 @@ async fn download_latest_update(app: AppHandle) -> Result<release::UpdateDownloa
     })
     .await
     .map_err(|error| format!("更新包下载线程异常: {error}"))?
-}
-
-#[tauri::command]
-async fn update_cursor_compatibility(
-    request: cursor_compat::CursorCompatibilityRequest,
-    app: AppHandle,
-) -> Result<cursor_compat::CursorCompatibilityUpdate, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        cursor_compat::update_cursor_compatibility(request, |percent, message| {
-            let _ = app.emit(
-                "cursor-compat-download-progress",
-                UpdateDownloadProgress { percent, message },
-            );
-        })
-    })
-    .await
-    .map_err(|error| format!("Cursor 兼容包下载线程异常: {error}"))?
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -438,12 +412,6 @@ fn open_project_page(page: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_cursor_compat_release(url: String) -> Result<(), String> {
-    cursor_compat::validate_cursor_compat_release_url(&url)?;
-    open_external(std::ffi::OsStr::new(&url), "默认浏览器")
-}
-
-#[tauri::command]
 fn open_github_url(url: String) -> Result<(), String> {
     if !github::is_safe_project_url(&url) && !market::is_safe_repository_url(&url) {
         return Err("仅允许打开经过校验的 GitHub 仓库首页".to_string());
@@ -547,9 +515,7 @@ fn main() {
             list_backups,
             cursor_usage,
             check_for_updates,
-            check_cursor_compatibility,
             download_latest_update,
-            update_cursor_compatibility,
             open_downloaded_update,
             github_projects,
             extension_market,
@@ -581,7 +547,6 @@ fn main() {
             choose_extension_workspace,
             choose_extension_bundle_path,
             open_project_page,
-            open_cursor_compat_release,
             open_github_url,
             restart_as_admin,
             run_app_action

@@ -43,32 +43,6 @@ const BUILD_DIR = path.join(ROOT, 'build');
 
 function log(msg) { console.log(msg); }
 
-function assertExpectedCursorIdentity(product, appDir) {
-  const expectedVersion = process.env.CURSOR_I18N_EXPECTED_VERSION;
-  const expectedCommit = process.env.CURSOR_I18N_EXPECTED_COMMIT;
-  if (!expectedVersion && !expectedCommit) return;
-  if (!expectedVersion || !/^[0-9a-f]{40}$/i.test(expectedCommit || '')) {
-    throw new Error('Cursor 兼容引擎缺少有效的目标版本或 product commit');
-  }
-
-  const currentAppDir = path.resolve(locateApp());
-  const productCommit = String(product.commit || '').toLowerCase();
-  if (path.resolve(appDir) !== currentAppDir
-    || product.version !== expectedVersion
-    || productCommit !== expectedCommit.toLowerCase()) {
-    throw new Error(`Cursor 在汉化操作期间已更换版本或构建. 目标为 ${expectedVersion} (${expectedCommit.slice(0, 8)}), 已停止写入`);
-  }
-}
-
-function assertPatchIdentity(ctx) {
-  const product = readProduct(ctx.appDir);
-  if (product.version !== ctx.product.version
-    || String(product.commit || '').toLowerCase() !== String(ctx.product.commit || '').toLowerCase()) {
-    throw new Error(`Cursor 在汉化操作期间已更换版本或构建. 预期 ${ctx.product.version} (${String(ctx.product.commit || '').slice(0, 8)}), 已停止写入`);
-  }
-  assertExpectedCursorIdentity(product, ctx.appDir);
-}
-
 function optionValue(names, fallback = null) {
   for (let i = 2; i < process.argv.length; i++) {
     const arg = process.argv[i];
@@ -268,7 +242,6 @@ function configureLanguage(appDir, profile) {
   const target = argvPath();
   const raw = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '{\n}';
   parseArgvJsonc(raw);
-  assertExpectedCursorIdentity(readProduct(appDir), appDir);
   atomicWriteFile(target, setLocaleInArgv(raw, profile.locale));
   log(`已设置 locale = ${profile.locale} (${target})`);
 }
@@ -276,7 +249,6 @@ function configureLanguage(appDir, profile) {
 function loadPatchContext(profile) {
   const appDir = locateApp();
   const product = readProduct(appDir);
-  assertExpectedCursorIdentity(product, appDir);
   log(`Cursor ${product.version} (${(product.commit || '').slice(0, 8)}) @ ${appDir}`);
   log(`目标语言: ${profile.name} (${profile.locale})`);
 
@@ -352,16 +324,12 @@ function buildPatchPlan(ctx) {
       keysPath,
       profile: ctx.profile,
       homeDir: ctx.homeDir,
-      skipIncompatibleDictionaryEntries: true,
     });
     report.files[NLS_MESSAGES] = {
       languagePack: nls.langPackCount,
       languagePackPlaceholderSkipped: nls.langPackPlaceholderSkipped,
-      languagePackSource: nls.langPackSource,
       cursorDict: nls.count,
-      cursorDictSkipped: nls.dictionarySkipped.length,
     };
-    report.dictionarySkipped = nls.dictionarySkipped;
     entries.push({ target: path.join(ctx.appDir, NLS_MESSAGES), data: nls.text });
   }
 
@@ -388,8 +356,7 @@ function logPatchPlan(ctx, plan, prefix) {
   } else {
     if (plan.nls.langPackDir) {
       const fallback = plan.nls.usedFallbackLanguagePack ? ', fallback 后转换' : '';
-      const source = plan.nls.langPackSource === 'embedded' ? '随包快照' : '已安装扩展';
-      log(`中文语言包: ${path.basename(plan.nls.langPackDir)} (${source}, ${plan.nls.langPackId}${fallback}, 替换 ${plan.nls.langPackCount} 条)`);
+      log(`官方中文语言包: ${path.basename(plan.nls.langPackDir)} (${plan.nls.langPackId}${fallback}, 替换 ${plan.nls.langPackCount} 条)`);
     } else {
       log(`[nls 警告] 未找到官方中文语言包 ${ctx.profile.languagePackId}`);
     }
@@ -399,9 +366,6 @@ function logPatchPlan(ctx, plan, prefix) {
     log(`${prefix}: ${NLS_MESSAGES} (Cursor 专有替换 ${plan.nls.count} 条)`);
     for (const item of plan.nls.ambiguousSkipped || []) log(`[nls 跳过] 歧义 key: ${item.id}`);
     for (const key of plan.nls.unknown) log(`[nls 警告] 找不到 key: ${key}`);
-    for (const item of plan.nls.dictionarySkipped || []) {
-      log(`[nls 词典跳过] ${item.key}: ${item.message}`);
-    }
     if (plan.nls.staleModuleKeys > 0) {
       log(`[nls 提示] 另有 ${plan.nls.staleModuleKeys} 个词典 key 属于当前 Cursor 版本不存在的模块 (旧版本条目, 已跳过)`);
     }
@@ -430,10 +394,7 @@ function preflight(ctx) {
 }
 
 function commitPatchPlan(ctx, plan) {
-  assertPatchIdentity(ctx);
-  commitFiles(plan.entries, {
-    beforeReplace: () => assertPatchIdentity(ctx),
-  });
+  commitFiles(plan.entries);
   logPatchPlan(ctx, plan, '已打补丁');
   try {
     if (clearClpCache()) log('已清除语言包缓存 (clp), 首次启动会自动重建');
@@ -471,7 +432,6 @@ function cmdBackup() {
 function cmdBackupCheck() {
   const appDir = locateApp();
   const product = readProduct(appDir);
-  assertExpectedCursorIdentity(product, appDir);
   const targets = existingTargets(appDir);
   const backupRels = [...targets, NLS_MESSAGES, NLS_KEYS, PRODUCT_JSON];
   const bdir = backupDir(ROOT, product.version);
@@ -520,7 +480,6 @@ function cmdInstall() {
 function cmdRestore() {
   const appDir = locateApp();
   const product = readProduct(appDir);
-  assertExpectedCursorIdentity(product, appDir);
   const bdir = backupDir(ROOT, product.version);
   const files = listBackupFiles(bdir);
   if (!files.length) throw new Error(`没有版本 ${product.version} 的备份, 无法还原`);
@@ -538,10 +497,7 @@ function cmdRestore() {
   if (state) entries.push(buildArgvRestoreEntry(state));
 
   stopCursor();
-  assertExpectedCursorIdentity(readProduct(appDir), appDir);
-  commitFiles(entries, {
-    beforeReplace: () => assertExpectedCursorIdentity(readProduct(appDir), appDir),
-  });
+  commitFiles(entries);
 
   if (state) {
     for (const [id, packState] of Object.entries(state.languagePacks)) {
@@ -568,7 +524,6 @@ function cmdStatus() {
   const profile = selectedProfile();
   const appDir = locateApp();
   const product = readProduct(appDir);
-  assertExpectedCursorIdentity(product, appDir);
   log(`Cursor: ${product.version} (${(product.commit || '').slice(0, 8)})`);
   log(`安装目录: ${appDir}`);
   const bdir = backupDir(ROOT, product.version);
@@ -704,8 +659,6 @@ function main() {
 if (require.main === module) process.exit(main());
 
 module.exports = {
-  assertExpectedCursorIdentity,
-  assertPatchIdentity,
   buildPatchPlan,
   buildUpdatedProduct,
   classifyTargetState,

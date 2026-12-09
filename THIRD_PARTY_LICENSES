@@ -17,22 +17,6 @@ The translation memory is embedded in the desktop executable and is used only to
 JSON string values in three Claude Desktop en-US.json resource files. The project does
 not redistribute Claude Desktop, Claude.exe, app.asar, Anthropic assets, or account data.
 
-Microsoft VS Code localization packs
-------------------------------------
-Source repository: https://github.com/microsoft/vscode-loc
-Source files: i18n/vscode-language-pack-zh-hans/translations/main.i18n.json and
-              i18n/vscode-language-pack-zh-hant/translations/main.i18n.json
-Revision and SHA256 values: language-packs/source.json in each release package
-License: MIT
-Copyright (c) Microsoft Corporation
-Full license: language-packs/LICENSE.md
-
-The verified Simplified and Traditional Chinese VS Code localization files are
-redistributed unchanged and used as a fallback NLS translation source for matching
-Cursor module/key entries. Cursor-specific translations are maintained separately in
-this project. The Microsoft translations remain copyright Microsoft Corporation and
-are provided under the included MIT license.
-
 Repository community image
 --------------------------
 Source repository: https://github.com/Stack-Cairn/LiveAgent

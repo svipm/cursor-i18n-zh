@@ -213,11 +213,7 @@ fn release_asset_url(release: &Value, name: &str) -> Result<String, String> {
         .ok_or_else(|| format!("发行版缺少更新资源: {name}"))
 }
 
-pub(crate) fn download_bytes(
-    agent: &ureq::Agent,
-    url: &str,
-    limit: usize,
-) -> Result<Vec<u8>, String> {
+fn download_bytes(agent: &ureq::Agent, url: &str, limit: usize) -> Result<Vec<u8>, String> {
     let mut response = network::with_retry(|| {
         agent
             .get(url)
@@ -237,7 +233,7 @@ pub(crate) fn download_bytes(
     Ok(data)
 }
 
-pub(crate) fn download_file(
+fn download_file(
     agent: &ureq::Agent,
     url: &str,
     path: &Path,
@@ -298,7 +294,7 @@ pub(crate) fn download_file(
     result
 }
 
-pub(crate) fn sha256_file(path: &Path, limit: u64) -> Result<String, String> {
+fn sha256_file(path: &Path, limit: u64) -> Result<String, String> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("无法读取更新包信息 {}: {error}", path.display()))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > limit {
@@ -320,7 +316,7 @@ pub(crate) fn sha256_file(path: &Path, limit: u64) -> Result<String, String> {
     Ok(digest_hex(hasher.finalize()))
 }
 
-pub(crate) fn commit_download(temp: &Path, path: &Path) -> Result<(), String> {
+fn commit_download(temp: &Path, path: &Path) -> Result<(), String> {
     let temp_metadata = fs::symlink_metadata(temp)
         .map_err(|error| format!("更新临时文件不存在 {}: {error}", temp.display()))?;
     if temp_metadata.file_type().is_symlink() || !temp_metadata.is_file() {
@@ -384,7 +380,7 @@ fn digest_hex(data: impl AsRef<[u8]>) -> String {
         .collect()
 }
 
-pub(crate) fn github_error(error: Error) -> String {
+fn github_error(error: Error) -> String {
     match error {
         Error::StatusCode(404) => "GitHub 尚未找到正式发行版".to_string(),
         Error::StatusCode(403 | 429) => "GitHub 版本检查暂时受限, 请稍后重试".to_string(),

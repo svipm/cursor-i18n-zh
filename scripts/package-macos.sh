@@ -4,16 +4,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TAURI="$ROOT/desktop-sample/src-tauri"
 DIST="$ROOT/dist"
-LANGUAGE_PACK_DIR="$ROOT/language-packs"
 VERSION="$(node -p "require('$ROOT/package.json').version")"
 TARGET="universal-apple-darwin"
 ICON_SOURCE="$TAURI/icons/icon.ico"
 ICONSET="$TAURI/icons/icon.iconset"
 ICNS="$TAURI/icons/icon.icns"
-
-if [[ -e "$LANGUAGE_PACK_DIR" ]]; then
-  node "$ROOT/scripts/verify-vscode-language-packs.js" "$ROOT"
-fi
 
 rm -rf "$ICONSET"
 mkdir -p "$ICONSET" "$DIST"
@@ -63,9 +58,6 @@ done
 rm -rf "$ENGINE"
 mkdir -p "$ENGINE/node_modules" "$ENGINE/licenses/claude-translation-memory"
 cp -R "$ROOT/src" "$ROOT/dict" "$ROOT/compat" "$ENGINE/"
-if [[ -d "$LANGUAGE_PACK_DIR" ]]; then
-  cp -R "$LANGUAGE_PACK_DIR" "$ENGINE/"
-fi
 cp "$ROOT/package.json" "$ROOT/LICENSE" "$ROOT/CHANGELOG.md" "$ENGINE/"
 cp -R "$ROOT/THIRD_PARTY_LICENSES" "$ENGINE/"
 cp "$ROOT/desktop-sample/resources/claude/SOURCE.md" "$ROOT/desktop-sample/resources/claude/APACHE-2.0.txt" "$ENGINE/licenses/claude-translation-memory/"

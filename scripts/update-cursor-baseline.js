@@ -52,6 +52,7 @@ const record = {
   gates: current.gates || {
     minCodeReplacementRatio: 0.7,
     minWorkbenchBundles: 1,
+    minAccountUsageBundles: 1,
     minCursorNlsReplacements: 120,
   },
 };

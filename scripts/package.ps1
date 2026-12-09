@@ -3,7 +3,6 @@ $ErrorActionPreference = 'Stop'
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Dist = Join-Path $Root 'dist'
-$LanguagePacks = Join-Path $Root 'language-packs'
 $Stage = Join-Path $Dist ('cursor-i18n-zh-stage-' + [guid]::NewGuid().ToString('N'))
 $Zip = Join-Path $Dist 'cursor-i18n-zh-windows.zip'
 $ZipTemp = Join-Path $Dist ('cursor-i18n-zh-windows-' + [guid]::NewGuid().ToString('N') + '.zip')
@@ -27,12 +26,6 @@ $rootLaunchers = @(
   ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('5LiA6ZSu5a6J6KOF5rGJ5YyWLmNtZA=='))),
   ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('6L+Y5Y6f6buY6K6kLmNtZA==')))
 )
-
-if (Test-Path -LiteralPath $LanguagePacks) {
-  & node (Join-Path $PSScriptRoot 'verify-vscode-language-packs.js') $Root
-  if ($LASTEXITCODE -ne 0) { throw 'Microsoft language pack provenance verification failed.' }
-  $include += 'language-packs'
-}
 
 foreach ($item in $include + $rootLaunchers) {
   $source = Join-Path $Root $item

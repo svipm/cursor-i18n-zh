@@ -317,7 +317,7 @@ test('desktop UI gates first launch before local or network initialization', () 
   assert.match(html, /软件声明/);
   assert.match(html, /隐私说明/);
   assert.match(script, /i18nWorkbench\.firstRunConsent\.v2/);
-  assert.match(script, /if \(!browserPreviewSection\) await waitForFirstRunConsent\(\);\s*state\.initialized = true;\s*await refreshEnvironmentAndApps\(\);/);
+  assert.match(script, /if \(!browserPreviewSection\) await waitForFirstRunConsent\(\);\s*await refreshEnvironmentAndApps\(\);/);
   assert.match(script, /get\("preview"\)/);
   assert.match(script, /\["about", "extensions"\]\.includes\(requestedBrowserPreview\)/);
   assert.ok(
@@ -377,7 +377,7 @@ test('desktop and package versions are synchronized', () => {
 test('Cursor compatibility workflow bounds and cleans silent installer execution', () => {
   assert.match(cursorCompatWorkflow, /compatibility:\s*[\s\S]*?timeout-minutes:\s*45/);
   assert.match(cursorCompatWorkflow, /Download and install official Cursor build\s*\n\s*timeout-minutes:\s*15/);
-  assert.match(cursorCompatWorkflow, /Start-Process[^\n]+-WindowStyle Hidden -PassThru\s*$/m);
+  assert.match(cursorCompatWorkflow, /Start-Process[^\n]+-PassThru\s*$/m);
   assert.doesNotMatch(cursorCompatWorkflow, /Start-Process -FilePath \$installer[^\n]+-Wait/);
   for (const flag of ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/NOICONS', '/CURRENTUSER']) {
     assert.ok(cursorCompatWorkflow.includes(`'${flag}'`));
@@ -392,9 +392,8 @@ test('Cursor compatibility workflow bounds and cleans silent installer execution
   assert.match(cursorCompatWorkflow, /differs from signed installer product commit/);
   assert.match(cursorCompatWorkflow, /Start-Process -FilePath taskkill\.exe[^\n]+-Wait -PassThru/);
   assert.match(cursorCompatWorkflow, /cleanup\.ExitCode -ne 0/);
-  assert.match(cursorCompatWorkflow, /needs\.compatibility\.result == 'failure'/);
-  assert.match(cursorCompatWorkflow, /needs\.compatibility\.result == 'cancelled'/);
-  assert.match(cursorCompatWorkflow, /resolve-failure:[\s\S]+needs\.publish\.result == 'success'/);
+  assert.match(cursorCompatWorkflow, /needs\.compatibility\.result != 'success'/);
+  assert.match(cursorCompatWorkflow, /resolve-failure:[\s\S]+needs\.compatibility\.result == 'success'/);
   assert.match(cursorCompatWorkflow, /Close resolved compatibility issue/);
   assert.match(cursorCompatWorkflow, /state_reason: 'completed'/);
 });
